@@ -13,7 +13,14 @@ from sentinel.orchestrator import SentinelOrchestrator
 from shared.constants import IST_TZ, NIFTY50_SYMBOLS
 from shared.enums import SentinelStatus, Side, Timeframe
 from shared.schemas import Candle, Signal, Tick
-from trading_engine.core.event_bus import CandleCloseEvent, EventBus, SignalEvent, TickEvent, bus
+from trading_engine.core.event_bus import (
+    CandleCloseEvent,
+    EventBus,
+    FunnelLogEvent,
+    SignalEvent,
+    TickEvent,
+    bus,
+)
 
 SCALP_STRATEGY_NAME = "NIFTY50_SCALP"
 NIFTY_INDEX_SYMBOL = "NIFTY 50"
@@ -27,12 +34,12 @@ EMA20_ALPHA = 2.0 / 21.0
 
 SCALP_WINDOWS: Tuple[Tuple[time, time], ...] = (
     (time(9, 30), time(11, 15)),
-    (time(13, 30), time(14, 15)),
+    (time(13, 30), time(14, 30)),
 )
 
 
 def is_within_scalp_window(ts: datetime) -> bool:
-    """Returns True when IST wall-clock time is inside 09:30-11:15 or 13:30-14:15."""
+    """Returns True when IST wall-clock time is inside 09:30-11:15 or 13:30-14:30."""
     ist_ts = ts.astimezone(IST_TZ) if ts.tzinfo else ts
     t = ist_ts.time()
     return any(start <= t <= end for start, end in SCALP_WINDOWS)
@@ -46,10 +53,12 @@ class Nifty50Scalper:
         event_bus: Optional[EventBus] = None,
         sentinel_orchestrator: Optional[SentinelOrchestrator] = None,
         candle_aggregator: Optional[Any] = None,
+        strategy_runner: Optional[Any] = None,
     ) -> None:
         self.bus = event_bus or bus
         self.sentinel = sentinel_orchestrator or SentinelOrchestrator()
         self.candle_aggregator = candle_aggregator
+        self.strategy_runner = strategy_runner
         self.is_paused: bool = False
 
         self._latest_candles: Dict[Tuple[str, Timeframe], Candle] = {}
@@ -90,15 +99,25 @@ class Nifty50Scalper:
         if not is_within_scalp_window(bar_ts):
             return
 
+        self._increment_funnel_counter("candles_evaluated")
+
         if self._in_cooldown(sym, bar_ts):
+            await self._emit_funnel_log(candle, "EVAL", False, "M1 scalp skipped: 15m symbol cooldown active")
             return
 
         sentinel_tag = self.sentinel.get_effective_risk_multiplier(sym)
         if sentinel_tag.status == SentinelStatus.DO_NOT_TRADE or sentinel_tag.risk_multiplier <= 0.0:
+            await self._emit_funnel_log(candle, "EVAL", False, f"M1 scalp blocked by Sentinel: {sentinel_tag.reason}")
             return
 
         side = self._evaluate_scalp_side(sym, candle, ema_20)
         if side is None:
+            await self._emit_funnel_log(
+                candle,
+                "EVAL",
+                True,
+                f"M1 scalp evaluated (VWAP={candle.vwap:.2f}, EMA20={ema_20:.2f}, RVOL={candle.rvol:.2f})",
+            )
             return
 
         entry = round(candle.close, 2)
@@ -125,11 +144,55 @@ class Nifty50Scalper:
         )
         self._last_signal_at[sym] = bar_ts
         self.emitted_signals.append(sig)
+        self._increment_funnel_counter("passed_stock_rule")
+        self._increment_funnel_counter("passed_sector_filter")
+        self._increment_funnel_counter("signals_emitted")
+        await self._emit_funnel_log(
+            candle,
+            "SIGNAL",
+            True,
+            f"M1 scalp signal: {side.value} @ Rs.{entry:.2f} (SL: {stop_loss:.2f}, TP: {target_price:.2f})",
+        )
         logger.info(
             f"[{SCALP_STRATEGY_NAME}] {side.value} {sym} @ {entry:.2f} | "
             f"SL={stop_loss:.2f} TP={target_price:.2f} RVOL={candle.rvol:.2f}"
         )
         await self.bus.publish(SignalEvent(signal=sig))
+
+    def _increment_funnel_counter(self, key: str) -> None:
+        if self.strategy_runner is not None and hasattr(self.strategy_runner, "funnel_metrics"):
+            metrics = self.strategy_runner.funnel_metrics
+            if isinstance(metrics, dict):
+                metrics[key] = int(metrics.get(key, 0)) + 1
+
+    async def _emit_funnel_log(self, candle: Candle, stage: str, passed: bool, reason: str) -> None:
+        bar_ist = (
+            candle.timestamp_ist.astimezone(IST_TZ)
+            if candle.timestamp_ist.tzinfo
+            else candle.timestamp_ist.replace(tzinfo=IST_TZ)
+        )
+        entry: Dict[str, Any] = {
+            "id": str(uuid.uuid4()),
+            "date_ist": bar_ist.date().isoformat(),
+            "timestamp_ist": bar_ist.strftime("%H:%M:%S"),
+            "full_timestamp_ist": bar_ist.isoformat(),
+            "symbol": candle.tradingsymbol,
+            "parent_index": NIFTY_INDEX_SYMBOL,
+            "regime": SCALP_STRATEGY_NAME,
+            "stage": stage,
+            "passed": bool(passed),
+            "close": round(float(candle.close), 2),
+            "vwap": round(float(candle.vwap), 2) if candle.vwap is not None else None,
+            "ema200": round(float(candle.ema_200), 2) if candle.ema_200 is not None else None,
+            "rvol": round(float(candle.rvol), 2) if candle.rvol is not None else 0.0,
+            "reason": reason,
+        }
+        if self.strategy_runner is not None and hasattr(self.strategy_runner, "funnel_logs"):
+            self.strategy_runner.funnel_logs.append(entry)
+        try:
+            await self.bus.publish(FunnelLogEvent(log=entry))
+        except Exception:
+            pass
 
     def _update_m1_ema20(self, sym: str, candle: Candle) -> float:
         """Maintains per-symbol streaming M1 EMA(20), bootstrapping from aggregator if present."""

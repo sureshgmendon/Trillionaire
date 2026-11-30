@@ -116,6 +116,10 @@ class Settings(BaseSettings):
         default=False,
         description="Enable Parallel NIFTY 50 Quick Scalp (M1 VWAP Pullback) in isolated 1-slot 0.20% risk bucket",
     )
+    enable_early_trend_exit: bool = Field(
+        default=False,
+        description="Exit open positions early on M5 close if stock crosses back across VWAP and parent sector flips against position",
+    )
 
     # Logging & Observability
     log_level: str = Field(default="INFO", description="Loguru logging level")
@@ -324,12 +328,28 @@ def sync_runtime_settings_from_redis(redis_url: Optional[str] = None) -> Dict[st
             if field_name not in settings.model_fields:
                 continue
             current_val = getattr(settings, field_name)
-            if isinstance(current_val, bool):
+            from enum import Enum as _Enum
+            if isinstance(current_val, _Enum):
+                try:
+                    setattr(settings, field_name, type(current_val)(str(raw_val)))
+                except Exception:
+                    pass
+            elif isinstance(current_val, bool):
                 if isinstance(raw_val, bool):
                     parsed = raw_val
                 else:
                     parsed = str(raw_val).strip().lower() in ("true", "1", "yes", "on")
                 setattr(settings, field_name, parsed)
+            elif isinstance(current_val, float):
+                try:
+                    setattr(settings, field_name, float(raw_val))
+                except Exception:
+                    pass
+            elif isinstance(current_val, int):
+                try:
+                    setattr(settings, field_name, int(raw_val))
+                except Exception:
+                    pass
             elif isinstance(current_val, str) or current_val is None:
                 setattr(settings, field_name, str(raw_val))
         return data

@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from trading_engine.brokers.kite.kite_broker import KiteBroker
 
 from trading_engine.core.event_bus import (
+    CandleCloseEvent,
     EventBus,
     SignalEvent,
     bus,
@@ -85,7 +86,11 @@ class TrillionaireEngine:
             event_bus=self.bus,
             sentinel_orchestrator=self.sentinel,
             candle_aggregator=self.candle_aggregator,
+            strategy_runner=self.strategy_runner,
         )
+        if getattr(self.nifty50_scalper, "strategy_runner", None) is None:
+            self.nifty50_scalper.strategy_runner = self.strategy_runner
+        self.bus.subscribe(CandleCloseEvent, self.nifty50_scalper.on_candle_close)
 
         # 4. Portfolio Risk Gatekeeper
         self.risk_gatekeeper = risk_gatekeeper or PortfolioRiskGatekeeper(
@@ -138,6 +143,9 @@ class TrillionaireEngine:
         if getattr(self.order_manager, "on_state_change", None) is None:
             self.order_manager.on_state_change = self.persist_daily_state
 
+        if hasattr(self.strategy_runner, "open_positions"):
+            self.strategy_runner.open_positions = self.order_manager.open_positions
+
         self._live_broker = self.broker
 
         # Attach OrderManager to KiteBroker if live
@@ -152,8 +160,10 @@ class TrillionaireEngine:
         self.trading_paused = False
         self.current_trade_date: Optional[date] = None
 
-        # Wire reactive signal routing on EventBus
+        # Wire reactive signal & scalper candle routing on EventBus
         self.bus.subscribe(SignalEvent, self.on_signal)
+        if hasattr(self, "nifty50_scalper") and self.nifty50_scalper is not None:
+            self.bus.subscribe(CandleCloseEvent, self.nifty50_scalper.on_candle_close)
 
         logger.info(
             f"TrillionaireEngine initialized [Mode: {self.trading_mode.value}, Feeder: {self.data_feeder.value}, Tier: {self.risk_gatekeeper.tier_name}]"
@@ -326,8 +336,10 @@ class TrillionaireEngine:
         self.booted_at_ist = datetime.now(IST_TZ)
         self.data_feeder = DataFeederType.ZERODHA_KITE
 
-        # Wire reactive signal routing on EventBus
+        # Wire reactive signal & scalper candle routing on EventBus
         self.bus.subscribe(SignalEvent, self.on_signal)
+        if hasattr(self, "nifty50_scalper") and self.nifty50_scalper is not None:
+            self.bus.subscribe(CandleCloseEvent, self.nifty50_scalper.on_candle_close)
 
         # In PAPER mode, ensure OrderManager routes through PaperBroker
         if self.trading_mode == TradingMode.PAPER:

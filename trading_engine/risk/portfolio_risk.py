@@ -257,11 +257,11 @@ class PortfolioRiskGatekeeper:
 
         if is_scalp:
             in_morning_scalp = time(9, 30) <= t <= time(11, 15)
-            in_afternoon_scalp = time(13, 30) <= t <= time(14, 15)
+            in_afternoon_scalp = time(13, 30) <= t <= time(14, 30)
             if not (in_morning_scalp or in_afternoon_scalp):
                 logger.warning(
                     f"[SCALP RISK REJECTED] Cannot size {signal.tradingsymbol}: Time {t.strftime('%H:%M:%S')} "
-                    "outside NIFTY50_SCALP windows (09:30-11:15 / 13:30-14:15 IST)"
+                    "outside NIFTY50_SCALP windows (09:30-11:15 / 13:30-14:30 IST)"
                 )
                 return 0
         else:

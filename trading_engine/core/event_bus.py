@@ -75,6 +75,15 @@ class FunnelLogEvent:
 
 
 @dataclass(frozen=True)
+class EarlyExitEvent:
+    """Dispatched on M5 close when Early Trend-Break Exit triggers for an open position."""
+    symbol: str
+    reason: str
+    price: float
+    timestamp_ist: datetime
+
+
+@dataclass(frozen=True)
 class AutopsyUpdatedEvent:
     """Dispatched immediately when hourly or manual AI Trade Autopsy completes."""
     report: Dict[str, Any]

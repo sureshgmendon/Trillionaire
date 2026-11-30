@@ -321,6 +321,7 @@ export interface RuntimeSettings {
   enable_lunch_volume_filter?: boolean;
   enable_vision_filter?: boolean;
   enable_nifty50_scalp?: boolean;
+  enable_early_trend_exit?: boolean;
   entry_start_time_ist?: string;
   engine_running: boolean;
   engine_booted: boolean;
@@ -349,6 +350,7 @@ export interface UpdateSettingsPayload {
   enable_lunch_volume_filter?: boolean;
   enable_vision_filter?: boolean;
   enable_nifty50_scalp?: boolean;
+  enable_early_trend_exit?: boolean;
   entry_start_time_ist?: string;
 }
 

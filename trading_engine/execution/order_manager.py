@@ -26,6 +26,7 @@ from shared.exceptions import RateLimitExceededException
 from shared.schemas import Candle, ClosedTrade, Order, Position, Signal, Tick
 from trading_engine.core.event_bus import (
     CandleCloseEvent,
+    EarlyExitEvent,
     EventBus,
     OrderUpdateEvent,
     RiskAlertEvent,
@@ -184,6 +185,12 @@ class OrderManager:
         self.bus.subscribe(TickEvent, self.on_tick)
         self.bus.subscribe(CandleCloseEvent, self.on_candle_close)
         self.bus.subscribe(OrderUpdateEvent, self.on_order_update)
+        self.bus.subscribe(EarlyExitEvent, self.on_early_exit)
+
+    async def on_early_exit(self, event: EarlyExitEvent) -> None:
+        """Handles Early Trend-Break Exit signals emitted on M5 close."""
+        if event.symbol in self.open_positions:
+            await self.exit_position(event.symbol, reason=event.reason)
 
     def _check_rate_limit(self) -> None:
         """Enforces SEBI retail rate limiter (<= 10 orders per sliding second)."""

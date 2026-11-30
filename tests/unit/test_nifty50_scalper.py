@@ -362,3 +362,214 @@ def test_portfolio_risk_isolated_scalp_slot_and_sizing():
         generated_at_ist=_ist(10, 10),
     )
     assert gatekeeper.calculate_position_size(second_scalp) == 0
+
+
+@pytest.mark.asyncio
+async def test_scalper_cutoff_1430_funnel_logs_and_health(monkeypatch):
+    """Validates extended 13:30-14:30 IST cutoff, M1 funnel increments, health.py str fallback, and Enum sync."""
+    from collections import deque
+    from api_bridge.routes.health import router as health_router
+    from trading_engine.core.event_bus import FunnelLogEvent
+
+    # 1) health.py handles raw str trading_mode defensively and Redis sync preserves TradingMode Enum
+    fake_redis = _FakeRedisStore()
+    fake_redis.kv[KEY_RUNTIME_SETTINGS] = json.dumps({"trading_mode": "PAPER", "enable_early_trend_exit": "true"})
+    fake_redis_mod = types.ModuleType("redis")
+    fake_redis_mod.from_url = lambda *args, **kwargs: fake_redis
+    monkeypatch.setitem(sys.modules, "redis", fake_redis_mod)
+
+    sync_runtime_settings_from_redis()
+    assert isinstance(settings.trading_mode, TradingMode)
+    assert settings.enable_early_trend_exit is True
+
+    app = FastAPI()
+    app.include_router(health_router, prefix="/api/v1")
+    client = TestClient(app)
+    monkeypatch.setattr(settings, "trading_mode", "PAPER")
+    h_res = client.get("/api/v1/health")
+    assert h_res.status_code == 200
+    assert h_res.json()["trading_mode"] == "PAPER"
+
+    # 2) Extended 14:25 IST scalp window + funnel_metrics + FunnelLogEvent
+    monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
+    bus = EventBus()
+    emitted_signals: List[Signal] = []
+    emitted_logs: List[Dict[str, Any]] = []
+
+    async def _on_sig(evt: SignalEvent):
+        emitted_signals.append(evt.signal)
+
+    async def _on_log(evt: FunnelLogEvent):
+        emitted_logs.append(evt.log)
+
+    bus.subscribe(SignalEvent, _on_sig)
+    bus.subscribe(FunnelLogEvent, _on_log)
+
+    stub_runner = types.SimpleNamespace(
+        funnel_metrics={"candles_evaluated": 0, "passed_stock_rule": 0, "passed_sector_filter": 0, "signals_emitted": 0},
+        funnel_logs=deque(maxlen=100),
+    )
+    Nifty50Scalper(event_bus=bus, sentinel_orchestrator=_DummySentinel(), strategy_runner=stub_runner)
+
+    await bus.publish(CandleCloseEvent(candle=_candle("NIFTY 50", Timeframe.M5, 14, 20, 24000, 24060, 23990, 24050, vwap=24010)))
+    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M5, 14, 20, 2990, 3015, 2988, 3010, vwap=2995)))
+
+    # At 14:25 IST (valid inside extended 13:30-14:30 window)
+    await bus.publish(
+        CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 14, 25, 3000.5, 3012.0, 2999.8, 3010.0, vwap=3000.0, atr_14=10.0, rvol=1.5))
+    )
+    assert len(emitted_signals) == 1
+    assert stub_runner.funnel_metrics["candles_evaluated"] >= 1
+    assert stub_runner.funnel_metrics["signals_emitted"] == 1
+    assert any(row["symbol"] == "RELIANCE" and row["regime"] == "NIFTY50_SCALP" for row in emitted_logs)
+
+    # At 14:31 IST (blocked after 14:30 cutoff)
+    await bus.publish(
+        CandleCloseEvent(candle=_candle("TCS", Timeframe.M1, 14, 31, 3801.0, 3812.0, 3799.5, 3810.0, vwap=3800.0, atr_14=10.0, rvol=1.5))
+    )
+    assert len(emitted_signals) == 1
+
+    # Risk gatekeeper accepts 14:25 IST scalp and rejects 14:31 IST
+    gk = PortfolioRiskGatekeeper(trading_mode=TradingMode.PAPER, allocated_capital=200000.0)
+    assert gk.calculate_position_size(emitted_signals[0]) > 0
+    late_sig = Signal(
+        signal_id="sig-late",
+        tradingsymbol="HDFCBANK",
+        parent_index="NIFTY 50",
+        side=Side.BUY,
+        entry_price=1600.0,
+        stop_loss=1597.12,
+        target_price=1604.48,
+        confidence=0.82,
+        strategy_name="NIFTY50_SCALP",
+        generated_at_ist=_ist(14, 31),
+    )
+    assert gk.calculate_position_size(late_sig) == 0
+
+
+@pytest.mark.asyncio
+async def test_stock_details_endpoint_and_early_trend_exit(monkeypatch):
+    """Verifies GET /stocks/{symbol}/details payload and Early Trend-Break Exit on M5 close."""
+    from shared.enums import ClusterRegime
+    from shared.schemas import StockProfile
+    from trading_engine.core.event_bus import EarlyExitEvent
+    from trading_engine.data.candle_aggregator import CandleAggregator
+    from trading_engine.strategy.live_runner import LiveStrategyRunner
+
+    # 1) Stock details endpoint
+    agg = CandleAggregator(event_bus=EventBus())
+    st = agg.get_state("HDFCBANK", Timeframe.M5)
+    st.prev_close = 1620.0
+    st.ema_200 = 1605.0
+    m5_c = _candle("HDFCBANK", Timeframe.M5, 10, 0, 1625.0, 1645.0, 1618.0, 1640.0, vwap=1630.0, volume=125000)
+    agg._latest_closed_candles[("HDFCBANK", Timeframe.M5)] = m5_c
+    agg.candle_history[("HDFCBANK", Timeframe.M5)] = [m5_c]
+
+    class _StubKite:
+        def quote(self, instruments):
+            return {
+                "NSE:HDFCBANK": {
+                    "last_price": 1642.5,
+                    "volume": 2500000,
+                    "ohlc": {"open": 1625.0, "high": 1648.0, "low": 1617.0, "close": 1620.0},
+                }
+            }
+
+        def historical_data(self, token, start, end, interval):
+            return [{"high": 1790.0, "low": 1390.0}, {"high": 1750.0, "low": 1410.0}]
+
+    class _StubSentinelObj:
+        def get_effective_risk_multiplier(self, sym):
+            return NewsSentinelTag(tradingsymbol=sym, status=SentinelStatus.NORMAL, risk_multiplier=1.0, reason="Clear", updated_at_ist=_ist(9, 15))
+
+        async def get_sentinel_summary_async(self):
+            return {
+                "headlines": [
+                    {"title": "HDFCBANK quarterly deposit growth beats consensus", "summary": "Strong retail deposits", "source": "ET", "time": "10:15 IST", "category": "BANKING"},
+                    {"title": "Crude oil eases slightly", "summary": "Brent flat", "source": "Reuters", "time": "09:45 IST", "category": "MACRO"},
+                ]
+            }
+
+    profile = StockProfile(
+        tradingsymbol="HDFCBANK",
+        instrument_token=341249,
+        parent_index="NIFTY BANK",
+        index_token=260105,
+        cluster_regime=ClusterRegime.TREND_MOMENTUM,
+        beta_5y=1.05,
+        adr_pct=1.8,
+        atr_multiplier_sl=1.5,
+        atr_multiplier_tp=3.0,
+        min_rvol_threshold=1.5,
+        oos_sharpe=1.4,
+        oos_profit_factor=1.6,
+        is_active=True,
+    )
+
+    class _MockEngine:
+        candle_aggregator = agg
+        instrument_sync = None
+        sentinel = _StubSentinelObj()
+        broker = types.SimpleNamespace(kite=_StubKite(), latest_ticks={})
+        order_manager = types.SimpleNamespace(_latest_ticks={})
+        strategy_runner = types.SimpleNamespace(profiles={"HDFCBANK": profile}, _latest_candles={}, _latest_ticks={})
+
+    app = FastAPI()
+    app.include_router(engine_router, prefix="/api/v1")
+    app.dependency_overrides[get_engine] = lambda: _MockEngine()
+    client = TestClient(app)
+
+    det_res = client.get("/api/v1/stocks/HDFCBANK/details")
+    assert det_res.status_code == 200
+    body = det_res.json()
+    assert body["symbol"] == "HDFCBANK"
+    assert body["ltp"] == 1642.5
+    assert body["prev_close"] == 1620.0
+    assert body["open"] == 1625.0
+    assert body["high"] == 1648.0
+    assert body["low"] == 1617.0
+    assert body["week_52_high"] == 1790.0
+    assert body["week_52_low"] == 1390.0
+    assert body["vwap"] == 1630.0
+    assert body["parent_index"] == "NIFTY BANK"
+    assert body["news"][0]["matched_symbol"] is True
+
+    # 2) Early Trend-Break Exit on M5 close
+    bus = EventBus()
+    exits: List[EarlyExitEvent] = []
+
+    async def _cap_exit(evt: EarlyExitEvent):
+        exits.append(evt)
+
+    bus.subscribe(EarlyExitEvent, _cap_exit)
+    runner = LiveStrategyRunner(
+        event_bus=bus,
+        profiles={"HDFCBANK": profile},
+        sentinel_orchestrator=_DummySentinel(),
+    )
+    runner.open_positions = {
+        "HDFCBANK": Position(
+            tradingsymbol="HDFCBANK",
+            side=Side.BUY,
+            quantity=50,
+            average_entry_price=1635.0,
+            ltp=1635.0,
+            stop_loss=1615.0,
+            target_price=1675.0,
+            strategy_name="TREND_MOMENTUM",
+            entry_time=_ist(9, 45),
+        )
+    }
+
+    # Toggle OFF: crossing below VWAP + flipped sector does NOT trigger exit
+    monkeypatch.setattr(settings, "enable_early_trend_exit", False)
+    await bus.publish(CandleCloseEvent(candle=_candle("NIFTY BANK", Timeframe.M5, 10, 5, 49000, 49020, 48800, 48850, vwap=48950)))
+    await bus.publish(CandleCloseEvent(candle=_candle("HDFCBANK", Timeframe.M5, 10, 5, 1632, 1634, 1624, 1625, vwap=1630)))
+    assert len(exits) == 0
+
+    # Toggle ON: emits EarlyExitEvent("EARLY_TREND_EXIT")
+    monkeypatch.setattr(settings, "enable_early_trend_exit", True)
+    await bus.publish(CandleCloseEvent(candle=_candle("HDFCBANK", Timeframe.M5, 10, 10, 1626, 1629, 1620, 1622, vwap=1630)))
+    assert len(exits) == 1
+    assert exits[0].symbol == "HDFCBANK"
+    assert exits[0].reason == "EARLY_TREND_EXIT"

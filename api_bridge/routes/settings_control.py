@@ -107,6 +107,7 @@ class UpdateSettingsRequest(BaseModel):
     enable_lunch_volume_filter: Optional[bool] = Field(default=None, description="Require RVOL >= 2.0 between 11:45 and 13:15 IST")
     enable_vision_filter: Optional[bool] = Field(default=None, description="Enable Gemini Vision chart trap filter")
     enable_nifty50_scalp: Optional[bool] = Field(default=None, description="Enable Parallel NIFTY 50 Quick Scalp (M1 VWAP Pullback)")
+    enable_early_trend_exit: Optional[bool] = Field(default=None, description="Exit open position early on M5 close if stock crosses back across VWAP and parent sector flips against position")
     entry_start_time_ist: Optional[str] = Field(default=None, description="Opening bell entry start time in IST ('09:25' or '09:30')")
 
 
@@ -168,6 +169,7 @@ async def get_runtime_settings(engine: TrillionaireEngine = Depends(get_engine))
         "enable_lunch_volume_filter": bool(getattr(settings, "enable_lunch_volume_filter", True)),
         "enable_vision_filter": bool(getattr(settings, "enable_vision_filter", True)),
         "enable_nifty50_scalp": bool(getattr(settings, "enable_nifty50_scalp", False)),
+        "enable_early_trend_exit": bool(getattr(settings, "enable_early_trend_exit", False)),
         "entry_start_time_ist": str(getattr(settings, "entry_start_time_ist", "09:25")),
         "engine_running": engine.is_running,
         "engine_booted": engine.is_booted,

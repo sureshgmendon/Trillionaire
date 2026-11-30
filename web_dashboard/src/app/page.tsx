@@ -133,6 +133,7 @@ export default function CockpitPage() {
               selectedSymbol={selectedSymbol}
               onSelectSymbol={setSelectedSymbol}
               onOverrideLock={overrideSentinelLock}
+              headlines={mergedHeadlines}
             />
           </div>
           <div className="hidden lg:block flex-[42] min-h-0">

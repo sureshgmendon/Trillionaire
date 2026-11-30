@@ -28,6 +28,7 @@ from shared.enums import ClusterRegime, SentinelStatus, Side, Timeframe
 from shared.schemas import Candle, NewsSentinelTag, Signal, StockProfile, Tick
 from trading_engine.core.event_bus import (
     CandleCloseEvent,
+    EarlyExitEvent,
     EventBus,
     FunnelLogEvent,
     RiskAlertEvent,
@@ -85,6 +86,8 @@ class LiveStrategyRunner:
 
         # Latest ticks: symbol -> Tick
         self._latest_ticks: Dict[str, Tick] = {}
+        # Active open positions reference (wired by TrillionaireEngine for Early Trend-Break Exit)
+        self.open_positions: Dict[str, Any] = {}
 
         # Cache strategy instances per ClusterRegime
         self._strategies: Dict[ClusterRegime, BaseMicroStrategy] = {
@@ -243,6 +246,9 @@ class LiveStrategyRunner:
 
         m5_hist = self._m5_history.setdefault(sym, deque(maxlen=60))
         m5_hist.append(candle)
+
+        # Optional Early Trend-Break Exit on M5 close (crosses VWAP & parent sector flips against position)
+        await self._maybe_trigger_early_trend_exit(sym, candle)
 
         # Check if trading strategy evaluation is paused
         if self.is_paused:
@@ -537,3 +543,42 @@ class LiveStrategyRunner:
             return signal
 
         return None
+
+    async def _maybe_trigger_early_trend_exit(self, sym: str, candle: Candle) -> None:
+        """Exits an open position early on M5 close when stock crosses VWAP and parent sector flips against it."""
+        if not getattr(settings, "enable_early_trend_exit", False):
+            return
+        pos = self.open_positions.get(sym) if self.open_positions else None
+        if pos is None or candle.vwap is None or candle.vwap <= 0:
+            return
+
+        profile = self.profiles.get(sym)
+        parent_index = profile.parent_index if profile is not None else "NIFTY 50"
+        idx_candle = self._latest_candles.get((parent_index, Timeframe.M5))
+        if idx_candle is None or idx_candle.vwap is None or idx_candle.vwap <= 0:
+            return
+
+        crossed_vwap_bearish = pos.side == Side.BUY and candle.close < candle.vwap and idx_candle.close < idx_candle.vwap
+        crossed_vwap_bullish = pos.side == Side.SELL and candle.close > candle.vwap and idx_candle.close > idx_candle.vwap
+        if not (crossed_vwap_bearish or crossed_vwap_bullish):
+            return
+
+        logger.warning(
+            f"[EARLY TREND-BREAK EXIT] {sym} ({pos.side.value}) crossed VWAP ({candle.close:.2f} vs {candle.vwap:.2f}) "
+            f"& {parent_index} flipped ({idx_candle.close:.2f} vs {idx_candle.vwap:.2f})"
+        )
+        await self._record_funnel_log(
+            candle,
+            profile,
+            "EXIT",
+            True,
+            f"Early Trend-Break Exit triggered ({pos.side.value} crossed VWAP & {parent_index} flipped)",
+        )
+        await self.bus.publish(
+            EarlyExitEvent(
+                symbol=sym,
+                reason="EARLY_TREND_EXIT",
+                price=float(candle.close),
+                timestamp_ist=candle.timestamp_ist,
+            )
+        )

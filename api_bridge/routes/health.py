@@ -19,7 +19,11 @@ async def get_system_health():
         "app_name": APP_NAME,
         "version": APP_VERSION,
         "environment": settings.environment,
-        "trading_mode": settings.trading_mode.value,
+        "trading_mode": (
+            settings.trading_mode.value
+            if hasattr(settings.trading_mode, "value")
+            else str(settings.trading_mode)
+        ),
         "active_capital_tier": settings.active_capital_tier,
         "current_time_ist": now_ist.isoformat(),
         "is_entry_allowed": settings.is_entry_allowed(now_ist),

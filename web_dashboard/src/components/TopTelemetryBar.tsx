@@ -283,6 +283,14 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             <span className="text-xs font-mono text-cockpit-muted">
               {status?.capital_tier || "TIER_0_PAPER"}
             </span>
+            {status?.enable_nifty50_scalp && (
+              <span
+                title="Parallel NIFTY 50 Quick Scalp (M1 VWAP Pullback) is ACTIVE"
+                className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 uppercase"
+              >
+                SCALP: ON
+              </span>
+            )}
           </div>
 
           {/* Clickable Signal Funnel Counters -> Opens Trillionaire Evaluation Report Modal */}

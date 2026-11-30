@@ -420,6 +420,209 @@ async def get_sentinel_risk_tags(engine: TrillionaireEngine = Depends(get_engine
     return results
 
 
+_STOCK_QUOTE_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
+_STOCK_52W_CACHE: Dict[str, tuple[float, Optional[float], Optional[float]]] = {}
+
+_SECTOR_NEWS_KEYWORDS: Dict[str, tuple[str, ...]] = {
+    "NIFTY BANK": ("bank", "rbi", "npa", "credit", "deposit", "hdfc", "icici", "sbi", "axis", "kotak"),
+    "NIFTY IT": ("it ", "tech", "software", "infosys", "tcs", "wipro", "hcl", "ai ", "cloud"),
+    "NIFTY AUTO": ("auto", "ev ", "vehicle", "motors", "maruti", "tata motors", "bajaj", "hero"),
+    "NIFTY PHARMA": ("pharma", "fda", "drug", "hospital", "healthcare", "cipla", "sun pharma"),
+    "NIFTY ENERGY": ("oil", "gas", "power", "energy", "ongc", "ntpc", "reliance", "coal"),
+    "NIFTY METAL": ("metal", "steel", "aluminium", "copper", "tata steel", "hindalco", "jsw"),
+    "NIFTY FMCG": ("fmcg", "consumer", "itc", "hul", "nestle", "britannia"),
+    "NIFTY FIN SERVICE": ("nbfc", "finance", "bajaj", "insurance", "fintech"),
+}
+
+
+async def _get_cached_52w_range(
+    symbol: str,
+    kite_client: Any,
+    instrument_token: Optional[int],
+) -> tuple[Optional[float], Optional[float]]:
+    """Fetches and caches 52-week high/low using Kite historical_data with 6-hour TTL."""
+    now_ts = datetime.now(IST_TZ).timestamp()
+    cached = _STOCK_52W_CACHE.get(symbol)
+    if cached and (now_ts - cached[0]) < 21600:
+        return cached[1], cached[2]
+
+    w52_high: Optional[float] = None
+    w52_low: Optional[float] = None
+    if kite_client is not None and instrument_token and hasattr(kite_client, "historical_data"):
+        try:
+            end_dt = datetime.now(IST_TZ)
+            from datetime import timedelta as _td
+            start_dt = end_dt - _td(days=365)
+            rows = await asyncio.to_thread(
+                kite_client.historical_data,
+                int(instrument_token),
+                start_dt,
+                end_dt,
+                "day",
+            )
+            if rows:
+                highs = [float(r["high"]) for r in rows if r.get("high") is not None]
+                lows = [float(r["low"]) for r in rows if r.get("low") is not None]
+                if highs:
+                    w52_high = round(max(highs), 2)
+                if lows:
+                    w52_low = round(min(lows), 2)
+        except Exception:
+            pass
+
+    if w52_high is not None or w52_low is not None:
+        _STOCK_52W_CACHE[symbol] = (now_ts, w52_high, w52_low)
+    return w52_high, w52_low
+
+
+@router.get("/stocks/{symbol}/details")
+async def get_stock_details(
+    symbol: str,
+    engine: TrillionaireEngine = Depends(get_engine),
+) -> Dict[str, Any]:
+    """Returns full intraday OHLC, 52W range, VWAP/EMA200/Regime metrics, and filtered stock/sector news."""
+    clean_sym = symbol.strip().upper()
+    profile = engine.strategy_runner.profiles.get(clean_sym)
+    sentinel_tag = engine.sentinel.get_effective_risk_multiplier(clean_sym)
+
+    # Latest Tick & Indicators
+    tick = (
+        getattr(engine.order_manager, "_latest_ticks", {}).get(clean_sym)
+        or getattr(engine.broker, "latest_ticks", {}).get(clean_sym)
+        or getattr(engine.strategy_runner, "_latest_ticks", {}).get(clean_sym)
+    )
+    ltp = float(tick.ltp) if tick is not None and getattr(tick, "ltp", 0.0) > 0 else 0.0
+    volume = int(getattr(tick, "volume", 0) or 0) if tick is not None else 0
+
+    m5_latest = engine.candle_aggregator.get_latest_candle(clean_sym, Timeframe.M5)
+    if m5_latest is None and hasattr(engine.strategy_runner, "_latest_candles"):
+        m5_latest = engine.strategy_runner._latest_candles.get((clean_sym, Timeframe.M5))
+
+    agg_state = engine.candle_aggregator.get_state(clean_sym, Timeframe.M5)
+    prev_close = float(agg_state.prev_close) if agg_state is not None and getattr(agg_state, "prev_close", 0.0) > 0 else 0.0
+
+    # Aggregate today's intraday candles for Open / High / Low / Volume fallback
+    kite_client = getattr(engine.broker, "kite", None)
+    bars = engine.candle_aggregator.get_candles_for_symbol(
+        symbol=clean_sym,
+        timeframe=Timeframe.M5,
+        limit=120,
+        kite_client=None,
+        instrument_sync=engine.instrument_sync,
+    )
+    today_date = datetime.now(IST_TZ).date()
+    today_bars = [
+        b for b in bars
+        if (b.timestamp_ist.astimezone(IST_TZ).date() if b.timestamp_ist.tzinfo else b.timestamp_ist.date()) == today_date
+    ]
+    source_bars = today_bars if today_bars else bars[-20:]
+    day_open = round(float(source_bars[0].open), 2) if source_bars else 0.0
+    day_high = round(max(float(b.high) for b in source_bars), 2) if source_bars else 0.0
+    day_low = round(min(float(b.low) for b in source_bars), 2) if source_bars else 0.0
+    if volume <= 0 and today_bars:
+        volume = int(sum(int(b.volume or 0) for b in today_bars))
+
+    # Optional Kite quote enrichment with 15s cache
+    now_ts = datetime.now(IST_TZ).timestamp()
+    q_cached = _STOCK_QUOTE_CACHE.get(clean_sym)
+    q_data: Optional[Dict[str, Any]] = q_cached[1] if q_cached and (now_ts - q_cached[0]) < 15 else None
+    if q_data is None and kite_client is not None and hasattr(kite_client, "quote"):
+        try:
+            quote_key = f"NSE:{clean_sym}"
+            raw_quote = await asyncio.to_thread(kite_client.quote, [quote_key])
+            if isinstance(raw_quote, dict) and quote_key in raw_quote:
+                q_data = raw_quote[quote_key]
+                _STOCK_QUOTE_CACHE[clean_sym] = (now_ts, q_data)
+        except Exception:
+            q_data = None
+
+    if isinstance(q_data, dict):
+        ohlc = q_data.get("ohlc") or {}
+        if float(q_data.get("last_price") or 0) > 0:
+            ltp = float(q_data["last_price"])
+        if float(ohlc.get("open") or 0) > 0:
+            day_open = round(float(ohlc["open"]), 2)
+        if float(ohlc.get("high") or 0) > 0:
+            day_high = round(float(ohlc["high"]), 2)
+        if float(ohlc.get("low") or 0) > 0:
+            day_low = round(float(ohlc["low"]), 2)
+        if float(ohlc.get("close") or 0) > 0:
+            prev_close = round(float(ohlc["close"]), 2)
+        if int(q_data.get("volume") or 0) > 0:
+            volume = int(q_data["volume"])
+
+    if ltp <= 0 and m5_latest is not None:
+        ltp = round(float(m5_latest.close), 2)
+
+    token = profile.instrument_token if profile is not None else (
+        engine.instrument_sync.get_token(clean_sym) if engine.instrument_sync is not None else None
+    )
+    w52_high, w52_low = await _get_cached_52w_range(clean_sym, kite_client, token)
+
+    vwap = round(float(m5_latest.vwap), 2) if m5_latest is not None and m5_latest.vwap else None
+    ema_200 = round(float(m5_latest.ema_200), 2) if m5_latest is not None and m5_latest.ema_200 else (
+        round(float(agg_state.ema_200), 2) if agg_state is not None and getattr(agg_state, "ema_200", 0.0) > 0 else None
+    )
+    atr_14 = round(float(m5_latest.atr_14), 2) if m5_latest is not None and m5_latest.atr_14 else (
+        round(float(agg_state.atr_14), 2) if agg_state is not None and getattr(agg_state, "atr_14", 0.0) > 0 else None
+    )
+    rvol = round(float(m5_latest.rvol), 2) if m5_latest is not None and m5_latest.rvol else None
+
+    change_pct = round(((ltp - prev_close) / prev_close) * 100, 2) if ltp > 0 and prev_close > 0 else (
+        round(((ltp - day_open) / day_open) * 100, 2) if ltp > 0 and day_open > 0 else 0.0
+    )
+
+    # News & Sentiment filtered by symbol and parent sector index
+    try:
+        summary = await engine.sentinel.get_sentinel_summary_async()
+    except Exception:
+        summary = engine.sentinel.get_sentinel_summary()
+    all_headlines = summary.get("headlines", []) if isinstance(summary, dict) else []
+    parent_idx = profile.parent_index if profile is not None else "NIFTY 50"
+    sector_kws = _SECTOR_NEWS_KEYWORDS.get(parent_idx, ())
+    sym_lower = clean_sym.lower()
+
+    matched_news: List[Dict[str, Any]] = []
+    general_news: List[Dict[str, Any]] = []
+    for item in all_headlines:
+        blob = f"{item.get('title', '')} {item.get('summary', '')} {item.get('category', '')}".lower()
+        is_sym_match = sym_lower in blob
+        is_sec_match = any(kw in blob for kw in sector_kws)
+        enriched = {**item, "matched_symbol": is_sym_match, "matched_sector": is_sec_match}
+        if is_sym_match or is_sec_match:
+            matched_news.append(enriched)
+        else:
+            general_news.append(enriched)
+
+    news_feed = (matched_news + general_news)[:15]
+
+    return {
+        "symbol": clean_sym,
+        "parent_index": parent_idx,
+        "cluster_regime": profile.cluster_regime.value if profile is not None else "UNASSIGNED",
+        "ltp": round(ltp, 2) if ltp > 0 else None,
+        "prev_close": prev_close if prev_close > 0 else None,
+        "change_pct": change_pct,
+        "open": day_open if day_open > 0 else None,
+        "high": day_high if day_high > 0 else None,
+        "low": day_low if day_low > 0 else None,
+        "week_52_high": w52_high,
+        "week_52_low": w52_low,
+        "volume": volume,
+        "vwap": vwap,
+        "ema_200": ema_200,
+        "atr_14": atr_14,
+        "rvol": rvol,
+        "beta_5y": profile.beta_5y if profile is not None else None,
+        "adr_pct": profile.adr_pct if profile is not None else None,
+        "oos_profit_factor": profile.oos_profit_factor if profile is not None else None,
+        "oos_sharpe": profile.oos_sharpe if profile is not None else None,
+        "sentinel": sentinel_tag.model_dump(mode="json"),
+        "news": news_feed,
+        "updated_at_ist": datetime.now(IST_TZ).isoformat(),
+    }
+
+
 # -----------------------------------------------------------------------------
 # Control Endpoints (Mutating - Protected by Admin Key)
 # -----------------------------------------------------------------------------

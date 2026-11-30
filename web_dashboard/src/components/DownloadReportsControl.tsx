@@ -111,9 +111,7 @@ export const DownloadReportsControl: React.FC<DownloadReportsControlProps> = ({
 
   const handlePresetChange = (next: ReportPreset) => {
     setPreset(next);
-    if (next !== "custom") {
-      downloadBothWorkbooks(next);
-    }
+    setErrorNote(null);
   };
 
   return (
