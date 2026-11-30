@@ -112,6 +112,10 @@ class Settings(BaseSettings):
         default=True,
         description="Screen confirmed trade signals using Gemini Vision chart trap filter",
     )
+    enable_nifty50_scalp: bool = Field(
+        default=False,
+        description="Enable Parallel NIFTY 50 Quick Scalp (M1 VWAP Pullback) in isolated 1-slot 0.20% risk bucket",
+    )
 
     # Logging & Observability
     log_level: str = Field(default="INFO", description="Loguru logging level")
@@ -269,3 +273,65 @@ def reload_settings_from_env(env_path: Optional[Path] = None) -> Settings:
         val = getattr(new_settings, field_name)
         setattr(settings, field_name, val)
     return settings
+
+
+def persist_runtime_settings_to_redis(updates: Dict[str, Any], redis_url: Optional[str] = None) -> bool:
+    """Persists mutable runtime toggles into Redis hash trillionaire:settings:runtime."""
+    if not updates:
+        return False
+    try:
+        import json as _json
+        import redis as _redis
+        from shared.constants import KEY_RUNTIME_SETTINGS
+
+        r = _redis.from_url(
+            redis_url or settings.redis_url,
+            decode_responses=True,
+            socket_connect_timeout=0.25,
+            socket_timeout=0.25,
+        )
+        existing_raw = r.get(KEY_RUNTIME_SETTINGS)
+        payload: Dict[str, Any] = _json.loads(existing_raw) if existing_raw else {}
+        for k, v in updates.items():
+            if v is not None:
+                payload[k] = v
+        r.set(KEY_RUNTIME_SETTINGS, _json.dumps(payload))
+        return True
+    except Exception:
+        return False
+
+
+def sync_runtime_settings_from_redis(redis_url: Optional[str] = None) -> Dict[str, Any]:
+    """Hydrates persisted runtime toggles from Redis hash trillionaire:settings:runtime into settings."""
+    try:
+        import json as _json
+        import redis as _redis
+        from shared.constants import KEY_RUNTIME_SETTINGS
+
+        r = _redis.from_url(
+            redis_url or settings.redis_url,
+            decode_responses=True,
+            socket_connect_timeout=0.25,
+            socket_timeout=0.25,
+        )
+        raw = r.get(KEY_RUNTIME_SETTINGS)
+        if not raw:
+            return {}
+        data = _json.loads(raw)
+        if not isinstance(data, dict):
+            return {}
+        for field_name, raw_val in data.items():
+            if field_name not in settings.model_fields:
+                continue
+            current_val = getattr(settings, field_name)
+            if isinstance(current_val, bool):
+                if isinstance(raw_val, bool):
+                    parsed = raw_val
+                else:
+                    parsed = str(raw_val).strip().lower() in ("true", "1", "yes", "on")
+                setattr(settings, field_name, parsed)
+            elif isinstance(current_val, str) or current_val is None:
+                setattr(settings, field_name, str(raw_val))
+        return data
+    except Exception:
+        return {}

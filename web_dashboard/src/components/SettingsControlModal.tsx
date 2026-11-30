@@ -73,6 +73,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
   const [enablePartialBooking, setEnablePartialBooking] = useState(true);
   const [enableLunchVolumeFilter, setEnableLunchVolumeFilter] = useState(true);
   const [enableVisionFilter, setEnableVisionFilter] = useState(true);
+  const [enableNifty50Scalp, setEnableNifty50Scalp] = useState(false);
   const [entryStartTimeIst, setEntryStartTimeIst] = useState<"09:25" | "09:30">("09:25");
 
   const [activeTab, setActiveTab] = useState<"execution" | "broker" | "alerts">(initialTab || "execution");
@@ -113,6 +114,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           setEnablePartialBooking(data.enable_partial_booking ?? true);
           setEnableLunchVolumeFilter(data.enable_lunch_volume_filter ?? true);
           setEnableVisionFilter(data.enable_vision_filter ?? true);
+          setEnableNifty50Scalp(data.enable_nifty50_scalp ?? false);
           setEntryStartTimeIst(data.entry_start_time_ist === "09:30" ? "09:30" : "09:25");
         } else {
           setToastMsg({ type: "error", text: "Failed to load settings from engine API" });
@@ -149,6 +151,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
       enable_partial_booking: enablePartialBooking,
       enable_lunch_volume_filter: enableLunchVolumeFilter,
       enable_vision_filter: enableVisionFilter,
+      enable_nifty50_scalp: enableNifty50Scalp,
       entry_start_time_ist: entryStartTimeIst,
     };
 
@@ -477,6 +480,13 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                           desc: "Inspects the M5 candlestick chart PNG before order entry to veto obvious double-top or exhaustion traps.",
                           val: enableVisionFilter,
                           setter: setEnableVisionFilter,
+                        },
+                        {
+                          key: "enable_nifty50_scalp",
+                          label: "Parallel NIFTY 50 Quick Scalp (M1 VWAP Pullback)",
+                          desc: "Runs 1 isolated parallel slot (0.20% risk) on liquid NIFTY 50 stocks >= ₹1,500 targeting +0.28% (~₹7) VWAP pullbacks.",
+                          val: enableNifty50Scalp,
+                          setter: setEnableNifty50Scalp,
                         },
                       ].map((item) => (
                         <div

@@ -25,6 +25,21 @@ KEY_CAPITAL_TIER = f"{REDIS_PREFIX}state:capital_tier"
 KEY_SYSTEM_KILL_SWITCH = f"{REDIS_PREFIX}control:kill_switch"
 KEY_DAILY_METRICS = f"{REDIS_PREFIX}metrics:daily"
 KEY_KITE_TOKEN = f"{REDIS_PREFIX}auth:kite_token"
+KEY_RUNTIME_SETTINGS = f"{REDIS_PREFIX}settings:runtime"
+
+# Liquid NIFTY 50 Constituent Symbols (for Parallel M1 Quick Scalp Filter)
+NIFTY50_SYMBOLS = frozenset({
+    "HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "INDUSINDBK",
+    "TCS", "INFY", "HCLTECH", "WIPRO", "TECHM", "LTM",
+    "TMPV", "TATAMOTORS", "M&M", "MARUTI", "BAJAJ-AUTO", "EICHERMOT", "HEROMOTOCO",
+    "SUNPHARMA", "DRREDDY", "CIPLA", "DIVISLAB", "APOLLOHOSP",
+    "RELIANCE", "NTPC", "POWERGRID", "ONGC", "BPCL", "COALINDIA",
+    "ITC", "HINDUNILVR", "NESTLEIND", "BRITANNIA", "TATACONSUM",
+    "TATASTEEL", "JSWSTEEL", "HINDALCO",
+    "LT", "BHARTIARTL", "BAJFINANCE", "BAJAJFINSV", "TITAN",
+    "ASIANPAINT", "ULTRACEMCO", "GRASIM", "ADANIENT", "ADANIPORTS",
+    "SBILIFE", "HDFCLIFE", "BEL", "TRENT", "SHRIRAMFIN",
+})
 
 # ---------------------------------------------------------
 # NSE Market Timing & Session Rules (IST)

@@ -109,6 +109,7 @@ class OrderManager:
         self._tp_sl_lock_level: Dict[str, float] = {}
         self._entry_times: Dict[str, datetime] = {}
         self._entry_order_ids: Dict[str, str] = {}
+        self._entry_strategies: Dict[str, str] = {}
 
         # Wire up risk gatekeeper flatten handler
         if self.risk_gatekeeper is not None:
@@ -276,11 +277,13 @@ class OrderManager:
             limit_price=limit_price,
             sl_price=signal.stop_loss,
             target_price=signal.target_price,
+            strategy_name=signal.strategy_name,
             trade_group_id=order_id,
             client_order_tag=client_tag,
             status=OrderStatus.PENDING_NEW,
             created_at_ist=now_ist,
         )
+        self._entry_strategies[signal.tradingsymbol] = signal.strategy_name
 
         # 3. Price Sanity Check (>5% deviation vs live symbol tick LTP)
         sanity_err = self._validate_price_sanity(signal.tradingsymbol, limit_price)
@@ -733,6 +736,7 @@ class OrderManager:
                     original_target_price=init_tp,
                     entry_time=entry_ts,
                     entry_order_id=order.order_id,
+                    strategy_name=order.strategy_name or self._entry_strategies.get(sym),
                 )
                 self.open_positions[sym] = pos
                 if self.risk_gatekeeper is not None:

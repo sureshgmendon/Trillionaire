@@ -290,6 +290,7 @@ export interface EngineStatus {
   ticker_reconnecting?: boolean;
   open_positions_count: number;
   closed_trades_count?: number;
+  enable_nifty50_scalp?: boolean;
   active_stocks_count: number;
   milestones?: PipelineMilestones;
   funnel_metrics?: FunnelMetrics;
@@ -319,6 +320,7 @@ export interface RuntimeSettings {
   enable_partial_booking?: boolean;
   enable_lunch_volume_filter?: boolean;
   enable_vision_filter?: boolean;
+  enable_nifty50_scalp?: boolean;
   entry_start_time_ist?: string;
   engine_running: boolean;
   engine_booted: boolean;
@@ -346,6 +348,7 @@ export interface UpdateSettingsPayload {
   enable_partial_booking?: boolean;
   enable_lunch_volume_filter?: boolean;
   enable_vision_filter?: boolean;
+  enable_nifty50_scalp?: boolean;
   entry_start_time_ist?: string;
 }
 

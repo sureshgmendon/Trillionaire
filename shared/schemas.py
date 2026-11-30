@@ -172,6 +172,7 @@ class Order(StrictBaseModel):
     sl_price: Optional[float] = Field(default=None, gt=0, description="Planned stop loss level")
     target_price: Optional[float] = Field(default=None, gt=0, description="Planned target level")
     is_exit: bool = Field(default=False, description="Whether order is an exit leg")
+    strategy_name: Optional[str] = Field(default=None, description="Originating strategy identifier (e.g., NIFTY50_SCALP)")
     parent_order_id: Optional[str] = Field(default=None, description="Parent entry order ID for OCO / exit leg pairing")
     trade_group_id: Optional[str] = Field(default=None, description="Round-trip trade group ID linking Entry + SL/TP + Exit legs")
     client_order_tag: Optional[str] = Field(default=None, description="Unique client idempotency tag")
@@ -204,6 +205,7 @@ class Position(StrictBaseModel):
     profit_locked_at_tp: bool = Field(default=False, description="Whether Profit-Only Trade Manager locked SL at original TP and extended TP +1R")
     entry_time: Optional[datetime] = Field(default=None, description="Entry execution timestamp in IST")
     entry_order_id: Optional[str] = Field(default=None, description="Entry order ID")
+    strategy_name: Optional[str] = Field(default=None, description="Originating strategy identifier (e.g., NIFTY50_SCALP)")
     sl_order_id: Optional[str] = Field(default=None, description="Paired OCO SL exit order ID")
     tp_order_id: Optional[str] = Field(default=None, description="Paired OCO Target exit order ID")
 

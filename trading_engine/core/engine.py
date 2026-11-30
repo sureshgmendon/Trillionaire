@@ -15,7 +15,7 @@ import json
 from typing import TYPE_CHECKING, Any, Dict, Optional
 from loguru import logger
 
-from config.settings import settings
+from config.settings import settings, sync_runtime_settings_from_redis
 from sentinel.orchestrator import SentinelOrchestrator
 from shared.constants import IST_TZ
 from shared.enums import DataFeederType, OrderStatus, OrderType, Side, Timeframe, TradingMode
@@ -39,6 +39,7 @@ from trading_engine.execution.order_manager import OrderManager
 from trading_engine.execution.paper_broker import PaperBroker
 from trading_engine.risk.portfolio_risk import PortfolioRiskGatekeeper
 from trading_engine.strategy.live_runner import LiveStrategyRunner
+from trading_engine.strategy.nifty50_scalper import Nifty50Scalper
 
 
 class TrillionaireEngine:
@@ -53,6 +54,7 @@ class TrillionaireEngine:
         anomaly_detector: Optional[AnomalyDetector] = None,
         sentinel_orchestrator: Optional[SentinelOrchestrator] = None,
         strategy_runner: Optional[LiveStrategyRunner] = None,
+        nifty50_scalper: Optional[Nifty50Scalper] = None,
         risk_gatekeeper: Optional[PortfolioRiskGatekeeper] = None,
         order_manager: Optional[OrderManager] = None,
         broker: Optional[Any] = None,
@@ -60,6 +62,7 @@ class TrillionaireEngine:
         instrument_sync: Optional[InstrumentSync] = None,
         free_feeder: Optional[Any] = None,
     ):
+        sync_runtime_settings_from_redis()
         self.trading_mode = trading_mode or settings.trading_mode
         self.data_feeder = DataFeederType.ZERODHA_KITE
         self.bus = event_bus or bus
@@ -72,11 +75,16 @@ class TrillionaireEngine:
         # 2. Market Data & Streaming Indicators
         self.candle_aggregator = candle_aggregator or CandleAggregator(event_bus=self.bus)
 
-        # 3. Strategy Runner
+        # 3. Strategy Runner & Parallel M1 Scalper
         self.strategy_runner = strategy_runner or LiveStrategyRunner(
             event_bus=self.bus,
             sentinel_orchestrator=self.sentinel,
             anomaly_detector=self.anomaly_detector,
+        )
+        self.nifty50_scalper = nifty50_scalper or Nifty50Scalper(
+            event_bus=self.bus,
+            sentinel_orchestrator=self.sentinel,
+            candle_aggregator=self.candle_aggregator,
         )
 
         # 4. Portfolio Risk Gatekeeper
@@ -429,6 +437,8 @@ class TrillionaireEngine:
         self.trading_paused = True
         if hasattr(self.strategy_runner, "is_paused"):
             self.strategy_runner.is_paused = True
+        if hasattr(self, "nifty50_scalper") and hasattr(self.nifty50_scalper, "is_paused"):
+            self.nifty50_scalper.is_paused = True
         logger.warning("[ENGINE CONTROL] Trading execution PAUSED. Feeder & Ticker remain streaming.")
         return {"status": "paused", "trading_paused": True}
 
@@ -437,6 +447,8 @@ class TrillionaireEngine:
         self.trading_paused = False
         if hasattr(self.strategy_runner, "is_paused"):
             self.strategy_runner.is_paused = False
+        if hasattr(self, "nifty50_scalper") and hasattr(self.nifty50_scalper, "is_paused"):
+            self.nifty50_scalper.is_paused = False
         logger.info("[ENGINE CONTROL] Trading execution RESUMED.")
         return {"status": "resumed", "trading_paused": False}
 
@@ -483,7 +495,7 @@ class TrillionaireEngine:
         # 1. Rehydrate from Redis
         try:
             import redis
-            from config.settings import settings
+            from config.settings import settings, sync_runtime_settings_from_redis
 
             r = redis.from_url(
                 settings.redis_url,
@@ -650,7 +662,7 @@ class TrillionaireEngine:
         tok_data: Optional[Dict[str, Any]] = None
         try:
             import redis
-            from config.settings import settings
+            from config.settings import settings, sync_runtime_settings_from_redis
             r = redis.from_url(settings.redis_url, decode_responses=True, socket_connect_timeout=0.2, socket_timeout=0.2)
             raw = r.get(KEY_KITE_TOKEN)
             if raw:
@@ -928,7 +940,7 @@ class TrillionaireEngine:
         Cleanly tears down any stale KiteTicker connection and reconnects with a fresh daily access token
         without calling engine.stop() (preserving any open intraday positions).
         """
-        from config.settings import settings
+        from config.settings import settings, sync_runtime_settings_from_redis
         from trading_engine.brokers.kite.kite_broker import KiteBroker
 
         tokens = resolved_tokens if resolved_tokens is not None else self._resolve_subscribed_tokens()
@@ -1025,6 +1037,7 @@ class TrillionaireEngine:
             "ticker_reconnecting": bool(getattr(self.broker, "ticker_reconnecting", False)),
             "open_positions_count": len(self.order_manager.open_positions),
             "closed_trades_count": len(self.order_manager.closed_trades),
+            "enable_nifty50_scalp": bool(getattr(settings, "enable_nifty50_scalp", False)),
             "milestones": self.get_lifecycle_milestones(),
             "funnel_metrics": getattr(self.strategy_runner, "funnel_metrics", {
                 "candles_evaluated": 0,

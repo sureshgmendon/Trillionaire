@@ -40,6 +40,8 @@ class PortfolioRiskGatekeeper:
         profit_lock_floor_pct: Optional[float] = None,
         max_open_positions: Optional[int] = None,
         max_mis_leverage: Optional[float] = None,
+        max_scalp_positions: int = 1,
+        scalp_risk_pct: float = 0.002,
         flatten_handler: Optional[FlattenCallback] = None,
         enable_profit_lock: Optional[bool] = None,
         trading_mode: TradingMode = TradingMode.LIVE,
@@ -80,6 +82,8 @@ class PortfolioRiskGatekeeper:
         self.max_mis_leverage: float = (
             max_mis_leverage if max_mis_leverage is not None else float(tier_config.get("max_mis_leverage", 3.0))
         )
+        self.max_scalp_positions: int = max_scalp_positions
+        self.scalp_risk_pct: float = scalp_risk_pct
 
         # Active portfolio state
         self.realized_daily_pnl: float = 0.0
@@ -244,26 +248,54 @@ class PortfolioRiskGatekeeper:
             )
             return 0
 
-        # 2. Timing Window Check (configured 09:25/09:30 - 14:30 IST)
+        # 2. Timing Window Check (configured 09:25/09:30 - 14:30 IST, or isolated scalp windows)
         eval_dt = current_time or signal.generated_at_ist
         if eval_dt.tzinfo is None:
             eval_dt = eval_dt.replace(tzinfo=IST_TZ)
         t = eval_dt.time()
-        entry_start = getattr(settings, "effective_entry_start_time", ENTRY_WINDOW_START)
-        if not (entry_start <= t <= ENTRY_WINDOW_END):
-            logger.warning(
-                f"[RISK REJECTED] Cannot size {signal.tradingsymbol}: Current time {t.strftime('%H:%M:%S')} is outside entry window ({entry_start.strftime('%H:%M')} - 14:30 IST)"
-            )
-            return 0
+        is_scalp = signal.strategy_name == "NIFTY50_SCALP"
 
-        # 3. Maximum Open Positions Constraint
-        if signal.tradingsymbol not in self.open_positions and len(self.open_positions) >= self.max_open_positions:
-            logger.warning(
-                f"[RISK REJECTED] Cannot size {signal.tradingsymbol}: Max positions ({self.max_open_positions}) reached"
-            )
-            return 0
+        if is_scalp:
+            in_morning_scalp = time(9, 30) <= t <= time(11, 15)
+            in_afternoon_scalp = time(13, 30) <= t <= time(14, 15)
+            if not (in_morning_scalp or in_afternoon_scalp):
+                logger.warning(
+                    f"[SCALP RISK REJECTED] Cannot size {signal.tradingsymbol}: Time {t.strftime('%H:%M:%S')} "
+                    "outside NIFTY50_SCALP windows (09:30-11:15 / 13:30-14:15 IST)"
+                )
+                return 0
+        else:
+            entry_start = getattr(settings, "effective_entry_start_time", ENTRY_WINDOW_START)
+            if not (entry_start <= t <= ENTRY_WINDOW_END):
+                logger.warning(
+                    f"[RISK REJECTED] Cannot size {signal.tradingsymbol}: Current time {t.strftime('%H:%M:%S')} is outside entry window ({entry_start.strftime('%H:%M')} - 14:30 IST)"
+                )
+                return 0
 
-        # 4. Sizing by Risk Budget
+        # 3. Maximum Open Positions Constraint (Isolated 1-slot bucket for NIFTY50_SCALP vs 3-slot main M5 bucket)
+        scalp_positions = {
+            s: p for s, p in self.open_positions.items() if p.strategy_name == "NIFTY50_SCALP"
+        }
+        main_positions = {
+            s: p for s, p in self.open_positions.items() if p.strategy_name != "NIFTY50_SCALP"
+        }
+
+        if is_scalp:
+            if signal.tradingsymbol not in scalp_positions and len(scalp_positions) >= self.max_scalp_positions:
+                logger.warning(
+                    f"[SCALP RISK REJECTED] Cannot size {signal.tradingsymbol}: Isolated scalp slot full ({len(scalp_positions)}/{self.max_scalp_positions})"
+                )
+                return 0
+            if signal.tradingsymbol in self.open_positions:
+                return 0
+        else:
+            if signal.tradingsymbol not in self.open_positions and len(main_positions) >= self.max_open_positions:
+                logger.warning(
+                    f"[RISK REJECTED] Cannot size {signal.tradingsymbol}: Max positions ({self.max_open_positions}) reached"
+                )
+                return 0
+
+        # 4. Sizing by Isolated Risk Budget
         risk_per_share = abs(signal.entry_price - signal.stop_loss)
         if risk_per_share <= 0.01:
             logger.warning(
@@ -271,7 +303,10 @@ class PortfolioRiskGatekeeper:
             )
             return 0
 
-        capital_at_risk = self.allocated_capital * (self.risk_per_trade_pct / 100.0) * sentinel_multiplier
+        if is_scalp:
+            capital_at_risk = self.allocated_capital * self.scalp_risk_pct * sentinel_multiplier
+        else:
+            capital_at_risk = self.allocated_capital * (self.risk_per_trade_pct / 100.0) * sentinel_multiplier
         target_shares = int(capital_at_risk // risk_per_share)
         if target_shares <= 0:
             logger.info(
@@ -279,8 +314,9 @@ class PortfolioRiskGatekeeper:
             )
             return 0
 
-        # 5. Sizing by Maximum Gross MIS Leverage
-        current_exposure = sum(pos.quantity * pos.ltp for pos in self.open_positions.values())
+        # 5. Sizing by Maximum Gross MIS Leverage (isolated by bucket so main M5 slots cannot starve scalp slot)
+        bucket_positions = scalp_positions if is_scalp else main_positions
+        current_exposure = sum(pos.quantity * pos.ltp for pos in bucket_positions.values())
         max_allowed_exposure = self.allocated_capital * self.max_mis_leverage
         available_exposure = max(0.0, max_allowed_exposure - current_exposure)
 

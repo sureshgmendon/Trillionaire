@@ -15,7 +15,13 @@ from pydantic import BaseModel, Field
 from loguru import logger
 
 from api_bridge.routes.engine_control import get_engine, verify_admin_api_key
-from config.settings import persist_env_updates, reload_settings_from_env, settings
+from config.settings import (
+    persist_env_updates,
+    persist_runtime_settings_to_redis,
+    reload_settings_from_env,
+    settings,
+    sync_runtime_settings_from_redis,
+)
 from shared.constants import IST_TZ
 from shared.enums import DataFeederType, TradingMode
 from trading_engine.core.engine import TrillionaireEngine
@@ -100,6 +106,7 @@ class UpdateSettingsRequest(BaseModel):
     enable_partial_booking: Optional[bool] = Field(default=None, description="Enable 50% Partial Profit Booking at +1R")
     enable_lunch_volume_filter: Optional[bool] = Field(default=None, description="Require RVOL >= 2.0 between 11:45 and 13:15 IST")
     enable_vision_filter: Optional[bool] = Field(default=None, description="Enable Gemini Vision chart trap filter")
+    enable_nifty50_scalp: Optional[bool] = Field(default=None, description="Enable Parallel NIFTY 50 Quick Scalp (M1 VWAP Pullback)")
     entry_start_time_ist: Optional[str] = Field(default=None, description="Opening bell entry start time in IST ('09:25' or '09:30')")
 
 
@@ -119,6 +126,7 @@ async def get_runtime_settings(engine: TrillionaireEngine = Depends(get_engine))
     Returns current runtime configuration with all sensitive credentials masked.
     Protected by X-API-Key matching TRILLIONAIRE_ADMIN_KEY.
     """
+    sync_runtime_settings_from_redis()
     available_tiers = list(settings.load_capital_tiers().keys())
 
     env_map = _load_env_map()
@@ -159,6 +167,7 @@ async def get_runtime_settings(engine: TrillionaireEngine = Depends(get_engine))
         "enable_partial_booking": bool(getattr(settings, "enable_partial_booking", True)),
         "enable_lunch_volume_filter": bool(getattr(settings, "enable_lunch_volume_filter", True)),
         "enable_vision_filter": bool(getattr(settings, "enable_vision_filter", True)),
+        "enable_nifty50_scalp": bool(getattr(settings, "enable_nifty50_scalp", False)),
         "entry_start_time_ist": str(getattr(settings, "entry_start_time_ist", "09:25")),
         "engine_running": engine.is_running,
         "engine_booted": engine.is_booted,
@@ -204,6 +213,9 @@ async def update_runtime_settings(
 
         # 2. Reload in-memory settings
         reload_settings_from_env()
+
+        # 2b. Persist runtime settings to Redis so reloads/restarts keep UI toggles
+        persist_runtime_settings_to_redis(updates)
 
         # 3. Update active capital tier on risk gatekeeper if updated
         if "active_capital_tier" in updates:
