@@ -4,8 +4,7 @@ Comprehensive verification tests for Quantitative Architect Upgrades:
 2. Profit-Only Active Trade Manager (50% halfway SL step, <=15% TP + RVOL>=1.5 extension & SL lock, never alters losers).
 3. 50% Partial Profit Booking at +1R + breakeven runner + resized OCO brackets.
 4. Choppy-Lunch Volume Filter (11:45-13:15 IST RVOL>=2.0 while scanning all stocks), 09:25 vs 09:30 start time, & strategy toggles.
-5. Hourly automated AI Trade Autopsy scheduler slots + IST label + newest-first history + SUGGESTED TOGGLE ACTIONS.
-6. Gemini model upgrade to gemini-3.8-flash -> hydrogen.
+5. Gemini model upgrade to gemini-3.8-flash -> hydrogen.
 """
 
 from datetime import date, datetime
@@ -20,7 +19,6 @@ from config.settings import settings
 from sentinel.news_triage.gemini_client import call_gemini_async
 from sentinel.news_triage.llm_classifier import PreMarketNewsClassifier
 from sentinel.news_triage.news_fetcher import NewsItem
-from sentinel.news_triage.trade_autopsy import generate_daily_trade_autopsy
 from shared.constants import IST_TZ
 from shared.enums import ClusterRegime, OrderStatus, OrderType, Side, Timeframe, TradingMode
 from shared.schemas import Candle, ClosedTrade, Order, Position, Signal, StockProfile, Tick
@@ -432,79 +430,6 @@ async def test_lunch_volume_filter_and_strategy_toggles(monkeypatch):
         )
     )
     assert disabled is None
-
-
-@pytest.mark.asyncio
-async def test_hourly_autopsy_scheduler_and_toggle_recommendations(tmp_path, monkeypatch):
-    """
-    Verifies:
-    - WeekdayMarketScheduler executes automated hourly autopsy at 10:30, 11:30, 12:30, 13:30, 14:30 IST.
-    - Reports stack newest-first in history with exact IST timestamp labels and SUGGESTED TOGGLE ACTIONS.
-    """
-    monkeypatch.setattr(settings, "gemini_api_key", "")
-    monkeypatch.setattr(settings, "enable_lunch_volume_filter", False)
-    monkeypatch.setattr(settings, "entry_start_time_ist", "09:25")
-    monkeypatch.setattr(settings, "enable_mean_reversion_strategy", True)
-    monkeypatch.setenv("TRILLIONAIRE_STATE_DIR", str(tmp_path))
-
-    bus = EventBus()
-    engine = TrillionaireEngine(event_bus=bus)
-    engine.is_running = True
-    engine.is_booted = True
-    engine.current_trade_date = date(2026, 5, 14)
-
-    # Seed closed trades with morning + midday SL hits to trigger explicit toggle actions
-    engine.order_manager.closed_trades = [
-        ClosedTrade(
-            order_id="t1",
-            symbol="WIPRO",
-            product="MIS",
-            side=Side.BUY,
-            filled_qty=20,
-            entry_price=500.0,
-            sl_price=495.0,
-            target_price=510.0,
-            actual_exit_price=495.0,
-            realized_pnl=-110.0,
-            pnl_pct=-1.0,
-            exit_reason="SL_HIT",
-            entry_time=datetime(2026, 5, 14, 9, 26, tzinfo=IST_TZ),
-            exit_time=datetime(2026, 5, 14, 9, 40, tzinfo=IST_TZ),
-        ),
-        ClosedTrade(
-            order_id="t2",
-            symbol="TECHM",
-            product="MIS",
-            side=Side.BUY,
-            filled_qty=10,
-            entry_price=1400.0,
-            sl_price=1390.0,
-            target_price=1420.0,
-            actual_exit_price=1390.0,
-            realized_pnl=-115.0,
-            pnl_pct=-0.71,
-            exit_reason="SL_HIT",
-            entry_time=datetime(2026, 5, 14, 12, 10, tzinfo=IST_TZ),
-            exit_time=datetime(2026, 5, 14, 12, 25, tzinfo=IST_TZ),
-        ),
-    ]
-
-    scheduler = WeekdayMarketScheduler(engine=engine)
-    scheduler._last_boot_date = date(2026, 5, 14)
-
-    # Simulate 10:30 IST and 12:30 IST hourly autopsy triggers
-    await scheduler.evaluate_schedule(datetime(2026, 5, 14, 10, 30, tzinfo=IST_TZ))
-    await scheduler.evaluate_schedule(datetime(2026, 5, 14, 12, 30, tzinfo=IST_TZ))
-    assert len(scheduler._autopsy_history) == 2
-
-    latest = scheduler.last_autopsy_report
-    assert latest is not None
-    assert "IST" in latest["generated_time_label"]
-    assert len(latest["history"]) == 2
-    action_keys = {a["setting_key"] for a in latest["suggested_toggle_actions"]}
-    assert "enable_lunch_volume_filter" in action_keys
-    assert "entry_start_time_ist" in action_keys
-    assert "enable_mean_reversion_strategy" in action_keys
 
 
 @pytest.mark.asyncio

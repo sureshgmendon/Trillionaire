@@ -201,37 +201,6 @@ export interface FunnelLog {
   reason: string;
 }
 
-export interface SuggestedToggleAction {
-  action: string;
-  setting_key: string;
-  recommended_value: boolean | string;
-  reason: string;
-}
-
-export interface TradeAutopsyReport {
-  trade_date: string;
-  generated_at_ist: string;
-  generated_time_label?: string;
-  source: string;
-  session_scorecard: {
-    total_trades: number;
-    winning_trades: number;
-    losing_trades: number;
-    win_rate_pct: number;
-    profit_factor: number;
-    net_post_tax_pnl_inr: number;
-    daily_mtm_inr: number;
-    return_pct: number;
-  };
-  loss_and_trap_diagnosis: string[];
-  parameter_recommendations: string[];
-  suggested_toggle_actions?: SuggestedToggleAction[];
-  suggested_actions?: SuggestedToggleAction[];
-  active_runtime_toggles?: Record<string, boolean | string>;
-  markdown_report: string;
-  history?: TradeAutopsyReport[];
-}
-
 export interface PipelineMilestoneItem {
   id: string;
   label: string;
@@ -377,5 +346,4 @@ export type TelemetryEnvelope =
   | { type: "ANOMALY"; timestamp_ist: string; payload: AnomalyAlert }
   | { type: "RISK"; timestamp_ist: string; payload: RiskAlert }
   | { type: "FUNNEL_LOG"; timestamp_ist: string; payload: FunnelLog }
-  | { type: "AUTOPSY_UPDATED"; timestamp_ist: string; payload: TradeAutopsyReport }
   | { type: "SNAPSHOT"; timestamp_ist: string; payload: SnapshotPayload };

@@ -4,8 +4,7 @@ Comprehensive tests for the 7 Cockpit, Reporting, & Architecture Upgrades:
    and date-range GET /api/v1/reports/export aggregation.
 2. Rolling funnel_logs buffer & GET /api/v1/funnel/logs stage filtering (ALL, EVAL, STOCK, SECTOR, SIGNAL).
 3. Zero leftover gemini-2.5-pro references + VisionTrapFilter not polluting SENTINEL NEWSWIRE.
-4. Cycle-safe /api/v1/sentinel/autopsy serialization + live-toggle-aware suggestions + AUTOPSY_UPDATED broadcast.
-5. 6-milestone engine_restarted readiness check & research_lab/artifacts/kite_access_token.json path.
+4. 6-milestone engine_restarted readiness check & research_lab/artifacts/kite_access_token.json path.
 """
 
 from datetime import date, datetime, timedelta
@@ -21,11 +20,6 @@ from openpyxl import load_workbook
 from api_bridge.main import app
 from api_bridge.routes.engine_control import set_engine
 from config.settings import settings
-from sentinel.news_triage.trade_autopsy import (
-    generate_daily_trade_autopsy,
-    load_latest_trade_autopsy,
-    sanitize_json_safe,
-)
 from sentinel.news_triage.vision_filter import VisionTrapFilter
 from sentinel.orchestrator import SentinelOrchestrator
 from shared.constants import IST_TZ
@@ -33,7 +27,7 @@ from shared.enums import ClusterRegime, OrderStatus, OrderType, Side, Timeframe,
 from shared.schemas import Candle, ClosedTrade, Order, Signal, StockProfile
 from trading_engine.brokers.kite.auth import DEFAULT_TOKEN_CACHE_FILE, KiteAuthManager
 from trading_engine.core.engine import TrillionaireEngine
-from trading_engine.core.event_bus import AutopsyUpdatedEvent, CandleCloseEvent, EventBus, RiskAlertEvent
+from trading_engine.core.event_bus import CandleCloseEvent, EventBus, RiskAlertEvent
 from trading_engine.core.xlsx_reports import (
     EVAL_SHEET_NAMES,
     archive_daily_reports,
@@ -343,74 +337,6 @@ async def test_no_gemini_2_5_pro_and_clean_newswire(monkeypatch):
     assert sig is not None
     assert sentinel.latest_headlines == orig_headlines
     assert published_alerts == []
-
-
-@pytest.mark.asyncio
-async def test_autopsy_cycle_safe_live_toggles_and_ws_broadcast(tmp_path, monkeypatch):
-    """
-    Verifies:
-    1. sanitize_json_safe breaks cyclic references without raising ValueError.
-    2. Live-toggle-aware Autopsy NEVER suggests turning ON already-True toggles or 09:30 when already 09:30.
-    3. POST /api/v1/sentinel/autopsy/run publishes AutopsyUpdatedEvent cleanly and returns 200 OK.
-    """
-    cyclic: dict = {"trade_date": "2026-06-15", "score": 1}
-    cyclic["history"] = [cyclic]
-    cleaned = sanitize_json_safe(cyclic)
-    assert isinstance(json.dumps(cleaned), str)
-
-    monkeypatch.setenv("TRILLIONAIRE_STATE_DIR", str(tmp_path))
-    monkeypatch.setattr(settings, "gemini_api_key", "")
-    # Enable all positive toggles & set start time to 09:30, disable Mean Reversion -> zero redundant suggestions!
-    monkeypatch.setattr(settings, "enable_lunch_volume_filter", True)
-    monkeypatch.setattr(settings, "entry_start_time_ist", "09:30")
-    monkeypatch.setattr(settings, "enable_profit_trade_manager", True)
-    monkeypatch.setattr(settings, "enable_partial_booking", True)
-    monkeypatch.setattr(settings, "enable_mean_reversion_strategy", False)
-    monkeypatch.setattr(settings, "enable_vision_filter", True)
-
-    trades = [
-        ClosedTrade(
-            order_id="loss-1",
-            symbol="SBIN",
-            product="MIS",
-            side=Side.BUY,
-            filled_qty=20,
-            entry_price=800.0,
-            sl_price=790.0,
-            target_price=820.0,
-            actual_exit_price=790.0,
-            realized_pnl=-210.0,
-            pnl_pct=-1.25,
-            exit_reason="SL_HIT",
-            entry_time=datetime(2026, 6, 15, 9, 32, tzinfo=IST_TZ),
-            exit_time=datetime(2026, 6, 15, 12, 10, tzinfo=IST_TZ),
-        )
-    ]
-    report = await generate_daily_trade_autopsy(
-        closed_trades=trades,
-        send_telegram=False,
-        enable_redis=False,
-    )
-    assert report["suggested_toggle_actions"] == []
-
-    # Verify broadcast on POST /api/v1/sentinel/autopsy/run
-    bus = EventBus()
-    received_events = []
-    bus.subscribe(AutopsyUpdatedEvent, lambda ev: received_events.append(ev))
-    engine = TrillionaireEngine(trading_mode=TradingMode.PAPER, event_bus=bus)
-    set_engine(engine)
-    client = TestClient(app)
-
-    post_res = client.post(
-        "/api/v1/sentinel/autopsy/run",
-        headers={"X-API-Key": settings.trillionaire_admin_key},
-    )
-    assert post_res.status_code == 200
-    assert len(received_events) == 1
-
-    get_res = client.get("/api/v1/sentinel/autopsy")
-    assert get_res.status_code == 200
-    assert "history" in get_res.json()
 
 
 @pytest.mark.asyncio

@@ -2,27 +2,21 @@
 Unit tests verifying:
 1. Daily -1.5% drawdown circuit breaker bypassed in PAPER mode when disable_daily_loss_limit_in_paper=True,
    while strictly enforced in LIVE mode regardless of disable_daily_loss_limit_in_paper.
-2. 03:35 PM IST Gemini Trade Autopsy scorecard & rule-based fallback generation + API routes.
-3. Gemini Vision Chart Trap Filter PNG rendering, trap vetoing, and fail-open timeout/no-key behavior.
-4. LiveStrategyRunner Gate 5 integration with VisionTrapFilter.
+2. Gemini Vision Chart Trap Filter PNG rendering, trap vetoing, and fail-open timeout/no-key behavior.
+3. LiveStrategyRunner Gate 5 integration with VisionTrapFilter.
 """
 
 import asyncio
-from datetime import date, datetime
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 import uuid
 import pytest
-from fastapi.testclient import TestClient
 
-from api_bridge.main import app
-from api_bridge.routes.engine_control import set_engine
 from config.settings import settings
-from sentinel.news_triage.trade_autopsy import generate_daily_trade_autopsy
 from sentinel.news_triage.vision_filter import VisionTrapFilter, render_m5_chart_png
 from shared.constants import IST_TZ
 from shared.enums import ClusterRegime, Side, Timeframe, TradingMode
-from shared.schemas import Candle, ClosedTrade, Position, Signal, StockProfile, Tick
-from trading_engine.core.engine import TrillionaireEngine
+from shared.schemas import Candle, Position, Signal, StockProfile, Tick
 from trading_engine.core.event_bus import CandleCloseEvent, EventBus
 from trading_engine.risk.portfolio_risk import PortfolioRiskGatekeeper
 from trading_engine.strategy.live_runner import LiveStrategyRunner
@@ -119,66 +113,6 @@ async def test_paper_mode_bypasses_daily_loss_limit_while_live_enforces():
     )
     assert live_guard.kill_switch_active is True
     assert live_flattens == ["DAILY_LOSS_KILL_SWITCH_TRIPPED"]
-
-
-@pytest.mark.asyncio
-async def test_trade_autopsy_fallback_when_gemini_key_unset(tmp_path, monkeypatch):
-    """Verifies structured Trade Autopsy generation & rule-based fallback when GEMINI_API_KEY is blank."""
-    monkeypatch.setattr(settings, "gemini_api_key", "")
-    trades = [
-        ClosedTrade(
-            order_id="o-win-1",
-            symbol="RELIANCE",
-            product="MIS",
-            side=Side.BUY,
-            filled_qty=20,
-            entry_price=2500.0,
-            sl_price=2480.0,
-            target_price=2540.0,
-            actual_exit_price=2540.0,
-            realized_pnl=760.0,
-            pnl_pct=1.6,
-            exit_reason="TARGET_HIT",
-            entry_time=datetime(2026, 5, 12, 9, 45, tzinfo=IST_TZ),
-            exit_time=datetime(2026, 5, 12, 10, 30, tzinfo=IST_TZ),
-        ),
-        ClosedTrade(
-            order_id="o-loss-1",
-            symbol="TCS",
-            product="MIS",
-            side=Side.BUY,
-            filled_qty=10,
-            entry_price=3800.0,
-            sl_price=3780.0,
-            target_price=3840.0,
-            actual_exit_price=3780.0,
-            realized_pnl=-215.0,
-            pnl_pct=-0.53,
-            exit_reason="SL_HIT",
-            entry_time=datetime(2026, 5, 12, 11, 45, tzinfo=IST_TZ),
-            exit_time=datetime(2026, 5, 12, 12, 5, tzinfo=IST_TZ),
-        ),
-    ]
-    out_file = tmp_path / "latest_trade_autopsy.json"
-    report = await generate_daily_trade_autopsy(
-        closed_trades=trades,
-        funnel_metrics={"candles_evaluated": 150, "passed_stock_rule": 12, "passed_sector_filter": 6, "signals_emitted": 2},
-        daily_mtm=545.0,
-        realized_pnl=545.0,
-        allocated_capital=100000.0,
-        trade_date=date(2026, 5, 12),
-        send_telegram=False,
-        enable_redis=False,
-        artifact_path=out_file,
-    )
-    assert out_file.exists()
-    assert report["source"] == "rule_based_fallback"
-    assert report["session_scorecard"]["total_trades"] == 2
-    assert report["session_scorecard"]["win_rate_pct"] == 50.0
-    assert report["session_scorecard"]["net_post_tax_pnl_inr"] == 545.0
-    assert len(report["loss_and_trap_diagnosis"]) >= 1
-    assert len(report["parameter_recommendations"]) >= 1
-    assert "Session Scorecard" in report["markdown_report"]
 
 
 def _sample_candles(symbol: str = "RELIANCE", count: int = 12):
@@ -332,25 +266,3 @@ async def test_live_strategy_runner_respects_vision_veto():
     assert emitted is None
     assert runner.funnel_metrics["blocked_by_vision_filter"] == 1
     assert len(runner.emitted_signals) == 0
-
-
-def test_autopsy_api_endpoints(monkeypatch):
-    """Tests GET /api/v1/sentinel/autopsy and POST /api/v1/sentinel/autopsy/run."""
-    monkeypatch.setattr(settings, "gemini_api_key", "")
-    bus = EventBus()
-    engine = TrillionaireEngine(trading_mode=TradingMode.PAPER, event_bus=bus)
-    set_engine(engine)
-
-    with TestClient(app) as client:
-        run_resp = client.post(
-            "/api/v1/sentinel/autopsy/run",
-            headers={"X-API-Key": settings.trillionaire_admin_key},
-        )
-        assert run_resp.status_code == 200
-        data = run_resp.json()
-        assert data["source"] == "rule_based_fallback"
-        assert "session_scorecard" in data
-
-        get_resp = client.get("/api/v1/sentinel/autopsy")
-        assert get_resp.status_code == 200
-        assert get_resp.json()["trade_date"] == data["trade_date"]

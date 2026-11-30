@@ -27,9 +27,7 @@ export default function CockpitPage() {
     riskAlerts,
     profiles,
     sentinelSummary,
-    tradeAutopsy,
     funnelLogs,
-    runtimeSettings,
     selectedSymbol,
     setSelectedSymbol,
     selectedTimeframe,
@@ -40,7 +38,6 @@ export default function CockpitPage() {
     exitPosition,
     cancelOrder,
     modifyOrder,
-    applySettingToggle,
     triggerEmergencyFlatten,
     overrideSentinelLock,
     triggerReplay,
@@ -49,7 +46,6 @@ export default function CockpitPage() {
     pauseTrading,
     resumeTrading,
     refreshState,
-    runTradeAutopsy,
   } = useTrillionaireStream();
 
   const [isReplayModalOpen, setIsReplayModalOpen] = useState(false);
@@ -183,13 +179,9 @@ export default function CockpitPage() {
               liveRealizedPnl={liveRealizedPnl}
               liveUnrealizedPnl={liveUnrealizedPnl}
               liveDailyMtm={liveDailyMtm}
-              tradeAutopsy={tradeAutopsy}
-              onRunTradeAutopsy={runTradeAutopsy}
               onExitPosition={exitPosition}
               onCancelOrder={cancelOrder}
               onModifyOrder={modifyOrder}
-              onApplySettingToggle={applySettingToggle}
-              runtimeSettings={runtimeSettings}
               signals={signals}
               anomalies={anomalies}
               riskAlerts={riskAlerts}

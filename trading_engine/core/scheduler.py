@@ -35,10 +35,6 @@ class WeekdayMarketScheduler:
         self._last_boot_date: Optional[date] = None
         self._last_squareoff_date: Optional[date] = None
         self._last_stop_date: Optional[date] = None
-        # Hourly market autopsy checkpoints: (hour, minute) IST -> 10:30, 11:30, 12:30, 13:30, 14:30 (+ 15:35 post-market)
-        self.hourly_autopsy_slots: List[tuple[int, int]] = [(10, 30), (11, 30), (12, 30), (13, 30), (14, 30)]
-        self._completed_autopsy_slots: set[str] = set()
-        self._autopsy_history: List[Dict[str, Any]] = []
 
         # Morning boot retry tracking to prevent rapid retry storms
         self._boot_retries_today: int = 0
@@ -153,50 +149,13 @@ class WeekdayMarketScheduler:
         )
         return flattened_orders
 
-    async def generate_daily_trade_autopsy(self, trade_date: Optional[date] = None) -> Optional[Dict[str, Any]]:
-        """Generates the 03:35 PM IST Gemini post-market Trade Autopsy report."""
-        from sentinel.news_triage.trade_autopsy import generate_daily_trade_autopsy
-
-        target_date = trade_date or datetime.now(IST_TZ).date()
-        try:
-            om = getattr(self.engine, "order_manager", None)
-            closed = list(getattr(om, "closed_trades", [])) if om else []
-            rg = getattr(self.engine, "risk_gatekeeper", None)
-            realized = (
-                round(sum(t.realized_pnl for t in closed), 2)
-                if closed
-                else float(getattr(rg, "realized_daily_pnl", 0.0))
-            )
-            daily_mtm = float(rg.get_total_daily_mtm()) if rg else realized
-            allocated = float(getattr(rg, "allocated_capital", 100000.0)) if rg else 100000.0
-            funnel = dict(getattr(self.engine, "funnel_metrics", {}))
-            report = await generate_daily_trade_autopsy(
-                closed_trades=closed,
-                funnel_metrics=funnel,
-                daily_mtm=daily_mtm,
-                realized_pnl=realized,
-                allocated_capital=allocated,
-                trade_date=target_date,
-                send_telegram=True,
-            )
-            self.last_autopsy_report = report
-            if report is not None and hasattr(self.engine, "bus") and self.engine.bus is not None:
-                from trading_engine.core.event_bus import AutopsyUpdatedEvent
-                await self.engine.bus.publish(AutopsyUpdatedEvent(report=report))
-            return report
-        except Exception as exc:
-            logger.error(f"[SCHEDULER 03:35 PM] Trade Autopsy generation error: {exc}")
-            return None
-
     async def trigger_post_market_stop(self, trade_date: Optional[date] = None) -> None:
         """
-        Generates 03:35 PM IST AI Trade Autopsy coaching report, archives daily date-wise XLSX workbooks
-        (Trillionaire_Evaluation_Report & Trillionaire_PL_Report), and halts real-time streaming.
+        Archives daily date-wise XLSX workbooks (Trillionaire_Evaluation_Report & Trillionaire_PL_Report),
+        and halts real-time streaming.
         """
         target_date = trade_date or datetime.now(IST_TZ).date()
-        logger.info(f"[SCHEDULER 03:35 PM] Executing post-market autopsy, XLSX archive & shutdown for {target_date}...")
-
-        await self.generate_daily_trade_autopsy(trade_date=target_date)
+        logger.info(f"[SCHEDULER 03:35 PM] Executing post-market XLSX archive & shutdown for {target_date}...")
 
         try:
             from trading_engine.core.xlsx_reports import archive_daily_reports
@@ -235,21 +194,9 @@ class WeekdayMarketScheduler:
             self._current_tracked_date = today
             self._boot_retries_today = 0
             self._boot_retry_after = None
-            self._completed_autopsy_slots.clear()
 
         hour = now_ist.hour
         minute = now_ist.minute
-
-        # Hourly Automated AI Trade Autopsy during market hours (10:30, 11:30, 12:30, 13:30, 14:30 IST)
-        for slot_h, slot_m in self.hourly_autopsy_slots:
-            if hour == slot_h and slot_m <= minute < slot_m + 15:
-                slot_key = f"{today.isoformat()}_{slot_h:02d}:{slot_m:02d}"
-                if slot_key not in self._completed_autopsy_slots:
-                    self._completed_autopsy_slots.add(slot_key)
-                    logger.info(f"[SCHEDULER {slot_h:02d}:{slot_m:02d} IST] Running hourly automated AI Trade Autopsy...")
-                    rep = await self.generate_daily_trade_autopsy(trade_date=today)
-                    if rep:
-                        self._autopsy_history.insert(0, rep)
 
         # 1. 08:45 AM IST: Morning pre-market boot & start
         # Triggers anytime between 08:45 and 15:14 if not yet booted today

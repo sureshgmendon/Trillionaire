@@ -21,7 +21,6 @@ from shared.constants import IST_TZ
 from shared.enums import Timeframe
 from trading_engine.core.event_bus import (
     AnomalyAlertEvent,
-    AutopsyUpdatedEvent,
     CandleCloseEvent,
     EventBus,
     FunnelLogEvent,
@@ -80,7 +79,6 @@ class TelemetryManager:
         self.bus.subscribe(AnomalyAlertEvent, self.on_anomaly_event)
         self.bus.subscribe(RiskAlertEvent, self.on_risk_event)
         self.bus.subscribe(FunnelLogEvent, self.on_funnel_log_event)
-        self.bus.subscribe(AutopsyUpdatedEvent, self.on_autopsy_event)
 
     async def connect(self, websocket: WebSocket) -> None:
         """Accepts a new client connection, tracks it, starts periodic sync if needed, and sends initial SNAPSHOT."""
@@ -331,17 +329,6 @@ class TelemetryManager:
             "type": "FUNNEL_LOG",
             "timestamp_ist": str(event.log.get("full_timestamp_ist") or datetime.now(IST_TZ).isoformat()),
             "payload": event.log,
-        }
-        await self.broadcast(envelope)
-
-    async def on_autopsy_event(self, event: AutopsyUpdatedEvent) -> None:
-        """Broadcasts AUTOPSY_UPDATED immediately when hourly or manual Trade Autopsy completes."""
-        from sentinel.news_triage.trade_autopsy import sanitize_json_safe
-
-        envelope = {
-            "type": "AUTOPSY_UPDATED",
-            "timestamp_ist": event.timestamp_ist.isoformat(),
-            "payload": sanitize_json_safe(event.report),
         }
         await self.broadcast(envelope)
 

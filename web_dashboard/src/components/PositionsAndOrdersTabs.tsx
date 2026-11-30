@@ -3,7 +3,6 @@
 import React, { useState, useMemo, useEffect } from "react";
 import {
   Activity,
-  Brain,
   Check,
   ChevronDown,
   ChevronRight,
@@ -13,7 +12,6 @@ import {
   Pencil,
   PieChart,
   Search,
-  Sparkles,
   X,
 } from "lucide-react";
 import { isIstCutoffWindow } from "@/lib/istTime";
@@ -25,10 +23,8 @@ import {
   Order,
   Position,
   RiskAlert,
-  RuntimeSettings,
   Signal,
   Tick,
-  TradeAutopsyReport,
 } from "@/types/telemetry";
 
 export interface PositionsAndOrdersTabsProps {
@@ -41,19 +37,12 @@ export interface PositionsAndOrdersTabsProps {
   liveRealizedPnl?: number;
   liveUnrealizedPnl?: number;
   liveDailyMtm?: number;
-  tradeAutopsy?: TradeAutopsyReport | null;
-  onRunTradeAutopsy?: () => Promise<TradeAutopsyReport | null>;
   onExitPosition?: (symbol: string) => Promise<{ success: boolean; message?: string }>;
   onCancelOrder?: (orderId: string) => Promise<{ success: boolean; message?: string }>;
   onModifyOrder?: (
     orderId: string,
     params: { trigger_price?: number; limit_price?: number }
   ) => Promise<{ success: boolean; message?: string }>;
-  onApplySettingToggle?: (
-    settingKey: string,
-    value: boolean | string
-  ) => Promise<{ success: boolean }>;
-  runtimeSettings?: RuntimeSettings | null;
   signals?: Signal[];
   anomalies?: AnomalyAlert[];
   riskAlerts?: RiskAlert[];
@@ -87,20 +76,6 @@ function formatIstTime(iso?: string): string {
     minute: "2-digit",
     second: "2-digit",
   });
-}
-
-function formatIstDateTime(iso?: string): string {
-  if (!iso) return "--";
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return "--";
-  const datePart = dt.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-  const timePart = dt.toLocaleTimeString("en-IN", {
-    timeZone: "Asia/Kolkata",
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return `${datePart} • ${timePart} IST`;
 }
 
 function getLegRole(ord: Order): { label: "EXIT" | "CANCELLED" | "ENTRY"; rank: number } {
@@ -195,13 +170,9 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
   liveRealizedPnl: propRealizedPnl,
   liveUnrealizedPnl: propUnrealizedPnl,
   liveDailyMtm: propDailyMtm,
-  tradeAutopsy = null,
-  onRunTradeAutopsy,
   onExitPosition,
   onCancelOrder,
   onModifyOrder,
-  onApplySettingToggle,
-  runtimeSettings = null,
 }) => {
   const [activeTab, setActiveTab] = useState<"OPEN" | "EXECUTED" | "REPORT">("OPEN");
   const [executedSearch, setExecutedSearch] = useState("");
@@ -212,20 +183,8 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
   const [editPriceInput, setEditPriceInput] = useState<string>("");
   const [modifyingOrders, setModifyingOrders] = useState<Record<string, boolean>>({});
-  const [appliedToggles, setAppliedToggles] = useState<Record<string, boolean>>({});
   const [isExpanded, setIsExpanded] = useState(false);
   const [istCutoffActive, setIstCutoffActive] = useState(false);
-  const [isRunningAutopsy, setIsRunningAutopsy] = useState(false);
-
-  const handleRunAutopsy = async () => {
-    if (!onRunTradeAutopsy) return;
-    setIsRunningAutopsy(true);
-    try {
-      await onRunTradeAutopsy();
-    } finally {
-      setIsRunningAutopsy(false);
-    }
-  };
 
   useEffect(() => {
     const sync = () => setIstCutoffActive(isIstCutoffWindow());
@@ -366,19 +325,21 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
       });
     }
 
-    // 2. Closed trades ledger (Qty = 0) sorted newest exit first
+    // 2. Closed trades ledger with actual executed quantity sorted newest exit first
     const sortedClosed = closedTrades
       .slice()
       .sort((a, b) => new Date(b.exit_time).getTime() - new Date(a.exit_time).getTime());
 
     for (const ct of sortedClosed) {
       const closedPnl = (ct as any).net_pnl ?? (ct as any).pnl ?? ct.realized_pnl ?? 0;
+      const rawQty = Math.abs(ct.filled_qty || (ct as any).quantity || 0);
+      const signedQty = ct.side === "SELL" ? -rawQty : rawQty;
       rows.push({
         key: `closed-${ct.order_id}-${ct.exit_time}`,
         product: ct.product || "MIS",
         instrument: ct.symbol,
         side: ct.side,
-        qty: 0,
+        qty: signedQty,
         avg: Math.round(ct.entry_price * 100) / 100,
         ltp: Math.round(ct.actual_exit_price * 100) / 100,
         pnl: Math.round(closedPnl * 100) / 100,
@@ -404,6 +365,16 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
         (item.exitReason && item.exitReason.toLowerCase().includes(q))
     );
   }, [reportItems, reportSearch]);
+
+  const openReportItems = useMemo(
+    () => filteredReportItems.filter((i) => i.isOpen),
+    [filteredReportItems]
+  );
+
+  const closedReportItems = useMemo(
+    () => filteredReportItems.filter((i) => !i.isOpen),
+    [filteredReportItems]
+  );
 
   const totalReportRealized = useMemo(() => {
     if (!reportSearch.trim() && propRealizedPnl !== undefined) {
@@ -960,164 +931,203 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-cockpit-border/40">
-                    {filteredReportItems.map((item) => {
-                      const isProfit = item.pnl >= 0;
-                      const isLong = item.qty > 0;
-                      const isShort = item.qty < 0;
-                      const isExiting = !!exitingSymbols[item.instrument];
-                      const barWidthPct =
-                        maxAbsPnl > 0
-                          ? Math.min(100, (Math.abs(item.pnl) / maxAbsPnl) * 100)
-                          : 0;
+                    {(() => {
+                      const renderReportRow = (item: ReportRow) => {
+                        const isProfit = item.pnl >= 0;
+                        const isLong = item.qty > 0;
+                        const isShort = item.qty < 0;
+                        const isExiting = !!exitingSymbols[item.instrument];
+                        const barWidthPct =
+                          maxAbsPnl > 0
+                            ? Math.min(100, (Math.abs(item.pnl) / maxAbsPnl) * 100)
+                            : 0;
+                        const isSelected = selectedSymbol === item.instrument;
 
-                      const isSelected = selectedSymbol === item.instrument;
-
-                      return (
-                        <tr
-                          key={item.key}
-                          onClick={() => onSelectSymbol?.(item.instrument)}
-                          className={`cursor-pointer transition ${
-                            isSelected
-                              ? "bg-cockpit-blue/15 border-l-2 border-cockpit-blue"
-                              : "hover:bg-cockpit-surface/60"
-                          }`}
-                        >
-                          <td className="py-1.5 px-2">
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-500/20 text-purple-300 border border-purple-500/40">
-                              {item.product}
-                            </span>
-                          </td>
-                          <td className="py-1.5 px-2 whitespace-nowrap">
-                            <div className="flex items-center space-x-1.5">
-                              <span className="font-bold text-white">{item.instrument}</span>
-                              {item.isOpen && item.slPrice !== undefined && item.targetPrice !== undefined && (
-                                <span
-                                  title={`SL ₹${item.slPrice.toFixed(2)} | Target ₹${item.targetPrice.toFixed(2)}`}
-                                  className="text-[9px] px-1.5 py-0.2 rounded bg-cockpit-surface border border-cockpit-border text-cockpit-muted font-normal"
-                                >
-                                  SL {item.slPrice.toFixed(1)} / TP {item.targetPrice.toFixed(1)}
-                                </span>
-                              )}
-                              {!item.isOpen && item.exitReason && (
-                                <span
-                                  title={
-                                    item.slPrice !== undefined && item.targetPrice !== undefined
-                                      ? `SL ₹${item.slPrice.toFixed(2)} | Target ₹${item.targetPrice.toFixed(2)}`
-                                      : item.exitReason
-                                  }
-                                  className={`px-1.5 py-0.2 rounded text-[9px] font-semibold border ${getExitReasonBadgeClass(
-                                    item.exitReason
-                                  )}`}
-                                >
-                                  {item.exitReason}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td
-                            className={`py-1.5 px-1.5 text-right font-medium tabular-nums ${
-                              isLong
-                                ? "text-blue-400 font-bold"
-                                : isShort
-                                ? "text-rose-400 font-bold"
-                                : "text-cockpit-muted"
+                        return (
+                          <tr
+                            key={item.key}
+                            onClick={() => onSelectSymbol?.(item.instrument)}
+                            className={`cursor-pointer transition ${
+                              isSelected
+                                ? "bg-cockpit-blue/15 border-l-2 border-cockpit-blue"
+                                : "hover:bg-cockpit-surface/60"
                             }`}
                           >
-                            {item.qty}
-                          </td>
-                          <td className="py-1.5 px-1.5 text-right text-cockpit-muted tabular-nums">
-                            ₹{item.avg.toFixed(2)}
-                          </td>
-                          <td className="py-1.5 px-1.5 text-right font-bold text-white tabular-nums">
-                            ₹{item.ltp.toFixed(2)}
-                          </td>
-                          {/* Inline Zero-Centered Horizontal P&L Slider Bar */}
-                          <td className="py-1.5 px-2">
-                            <div
-                              title={`Zero-Centered P&L Slider (${isProfit ? "+" : ""}₹${item.pnl.toFixed(2)})`}
-                              className="w-24 sm:w-32 mx-auto grid grid-cols-2 gap-0 h-3 bg-cockpit-surface rounded border border-cockpit-border/50 overflow-hidden"
-                            >
-                              <div className="relative flex justify-end items-center border-r border-cockpit-border/80 pr-0.5">
-                                {!isProfit && (
-                                  <div
-                                    style={{ width: `${barWidthPct}%` }}
-                                    className="h-full bg-gradient-to-l from-rose-500 to-rose-600/80 rounded-l"
-                                  />
-                                )}
-                              </div>
-                              <div className="relative flex justify-start items-center pl-0.5">
-                                {isProfit && (
-                                  <div
-                                    style={{ width: `${barWidthPct}%` }}
-                                    className="h-full bg-gradient-to-r from-blue-500 to-emerald-500 rounded-r"
-                                  />
-                                )}
-                              </div>
-                            </div>
-                          </td>
-                          <td
-                            className={`py-1.5 px-2 text-right font-bold tabular-nums ${
-                              isProfit ? "text-emerald-400" : "text-rose-400"
-                            }`}
-                          >
-                            {isProfit ? "+" : ""}₹{item.pnl.toFixed(2)}
-                          </td>
-                          <td className="py-1.5 px-2 text-right tabular-nums">
-                            <div className="inline-flex items-center space-x-2">
-                              <span
-                                className={`text-xs font-semibold ${
-                                  item.chgPct >= 0 ? "text-emerald-400" : "text-rose-400"
-                                }`}
-                              >
-                                {item.chgPct >= 0 ? "+" : ""}
-                                {item.chgPct.toFixed(2)}%
+                            <td className="py-1.5 px-2">
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-500/20 text-purple-300 border border-purple-500/40">
+                                {item.product}
                               </span>
-                              {item.isOpen && onExitPosition && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleExitPosition(item.instrument);
-                                  }}
-                                  disabled={isExiting}
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold border transition ${
-                                    isExiting
-                                      ? "bg-rose-500/10 text-rose-500 border-rose-500/30 cursor-not-allowed"
-                                      : "bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border-rose-500/50"
-                                  }`}
-                                >
-                                  {isExiting ? "..." : "Exit"}
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                  <tfoot className="sticky bottom-0 border-t-2 border-cockpit-border bg-cockpit-surface/95 backdrop-blur-sm font-bold">
-                    <tr>
-                      <td colSpan={5} className="py-2 px-2">
-                        <div className="inline-flex items-center space-x-2 px-2 py-0.5 rounded bg-cockpit-card border border-cockpit-border text-[10px] font-mono font-medium text-cockpit-muted">
-                          <span>
-                            Realized:{" "}
-                            <span
-                              className={`tabular-nums font-semibold ${
-                                totalReportRealized >= 0 ? "text-emerald-400" : "text-rose-400"
+                            </td>
+                            <td className="py-1.5 px-2 whitespace-nowrap">
+                              <div className="flex items-center space-x-1.5">
+                                <span className="font-bold text-white">{item.instrument}</span>
+                                {item.isOpen && item.slPrice !== undefined && item.targetPrice !== undefined && (
+                                  <span
+                                    title={`SL ₹${item.slPrice.toFixed(2)} | Target ₹${item.targetPrice.toFixed(2)}`}
+                                    className="text-[9px] px-1.5 py-0.2 rounded bg-cockpit-surface border border-cockpit-border text-cockpit-muted font-normal"
+                                  >
+                                    SL {item.slPrice.toFixed(1)} / TP {item.targetPrice.toFixed(1)}
+                                  </span>
+                                )}
+                                {!item.isOpen && item.exitReason && (
+                                  <span
+                                    title={
+                                      item.slPrice !== undefined && item.targetPrice !== undefined
+                                        ? `SL ₹${item.slPrice.toFixed(2)} | Target ₹${item.targetPrice.toFixed(2)}`
+                                        : item.exitReason
+                                    }
+                                    className={`px-1.5 py-0.2 rounded text-[9px] font-semibold border ${getExitReasonBadgeClass(
+                                      item.exitReason
+                                    )}`}
+                                  >
+                                    {item.exitReason}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td
+                              className={`py-1.5 px-1.5 text-right font-medium tabular-nums ${
+                                !item.isOpen
+                                  ? "text-slate-500"
+                                  : isLong
+                                  ? "text-blue-400 font-bold"
+                                  : isShort
+                                  ? "text-rose-400 font-bold"
+                                  : "text-cockpit-muted"
                               }`}
                             >
-                              {totalReportRealized >= 0 ? "+" : "-"}₹
-                              {Math.abs(totalReportRealized).toLocaleString("en-IN", {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 2,
-                              })}
-                            </span>
-                          </span>
-                          <span className="opacity-40">|</span>
-                          <span>
-                            Unrealized:{" "}
-                            <span
-                              className={`tabular-nums font-semibold ${
+                              {!item.isOpen && item.qty > 0 ? `+${item.qty}` : item.qty}
+                            </td>
+                            <td className="py-1.5 px-1.5 text-right text-cockpit-muted tabular-nums">
+                              ₹{item.avg.toFixed(2)}
+                            </td>
+                            <td className="py-1.5 px-1.5 text-right font-bold text-white tabular-nums">
+                              ₹{item.ltp.toFixed(2)}
+                            </td>
+                            {/* Inline Zero-Centered Horizontal P&L Slider Bar */}
+                            <td className="py-1.5 px-2">
+                              <div
+                                title={`Zero-Centered P&L Slider (${isProfit ? "+" : ""}₹${item.pnl.toFixed(2)})`}
+                                className="w-24 sm:w-32 mx-auto grid grid-cols-2 gap-0 h-3 bg-cockpit-surface rounded border border-cockpit-border/50 overflow-hidden"
+                              >
+                                <div className="relative flex justify-end items-center border-r border-cockpit-border/80 pr-0.5">
+                                  {!isProfit && (
+                                    <div
+                                      style={{ width: `${barWidthPct}%` }}
+                                      className="h-full bg-gradient-to-l from-rose-500 to-rose-600/80 rounded-l"
+                                    />
+                                  )}
+                                </div>
+                                <div className="relative flex justify-start items-center pl-0.5">
+                                  {isProfit && (
+                                    <div
+                                      style={{ width: `${barWidthPct}%` }}
+                                      className="h-full bg-gradient-to-r from-blue-500 to-emerald-500 rounded-r"
+                                    />
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                            <td
+                              className={`py-1.5 px-2 text-right font-bold tabular-nums ${
+                                isProfit ? "text-emerald-400" : "text-rose-400"
+                              }`}
+                            >
+                              {isProfit ? "+" : ""}₹{item.pnl.toFixed(2)}
+                            </td>
+                            <td className="py-1.5 px-2 text-right tabular-nums">
+                              <div className="inline-flex items-center space-x-2">
+                                <span
+                                  className={`text-xs font-semibold ${
+                                    item.chgPct >= 0 ? "text-emerald-400" : "text-rose-400"
+                                  }`}
+                                >
+                                  {item.chgPct >= 0 ? "+" : ""}
+                                  {item.chgPct.toFixed(2)}%
+                                </span>
+                                {item.isOpen && onExitPosition && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleExitPosition(item.instrument);
+                                    }}
+                                    disabled={isExiting}
+                                    className={`px-2 py-0.5 rounded text-[10px] font-bold border transition ${
+                                      isExiting
+                                        ? "bg-rose-500/10 text-rose-500 border-rose-500/30 cursor-not-allowed"
+                                        : "bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border-rose-500/50"
+                                    }`}
+                                  >
+                                    {isExiting ? "..." : "Exit"}
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      };
+
+                      return (
+                        <>
+                          {/* 1. Currently Running (Open) Positions */}
+                          {openReportItems.map(renderReportRow)}
+
+                          {/* 2. Running Total Summary Row + Realized / Unrealized Breakdown */}
+                          <tr className="border-t-2 border-cockpit-border bg-cockpit-surface/95 font-bold">
+                            <td colSpan={5} className="py-2 px-2">
+                              <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2 py-0.5 rounded bg-cockpit-card border border-cockpit-border text-[10px] font-mono font-medium text-cockpit-muted">
+                                <span>
+                                  Realized:{" "}
+                                  <span
+                                    className={`tabular-nums font-semibold ${
+                                      totalReportRealized >= 0 ? "text-emerald-400" : "text-rose-400"
+                                    }`}
+                                  >
+                                    {totalReportRealized >= 0 ? "+" : "-"}₹
+                                    {Math.abs(totalReportRealized).toLocaleString("en-IN", {
+                                      minimumFractionDigits: 2,
+                                      maximumFractionDigits: 2,
+                                    })}
+                                  </span>
+                                </span>
+                                <span className="opacity-40">|</span>
+                                <span>
+                                  Unrealized:{" "}
+                                  <span
+                                    className={`tabular-nums font-semibold ${
+                                      totalReportUnrealized >= 0 ? "text-emerald-400" : "text-rose-400"
+                                    }`}
+                                  >
+                                    {totalReportUnrealized >= 0 ? "+" : "-"}₹
+                                    {Math.abs(totalReportUnrealized).toLocaleString("en-IN", {
+                                      minimumFractionDigits: 2,
+                                      maximumFractionDigits: 2,
+                                    })}
+                                  </span>
+                                </span>
+                                <span className="opacity-40">|</span>
+                                <span>
+                                  Net MTM:{" "}
+                                  <span
+                                    className={`tabular-nums font-semibold ${
+                                      totalReportPnl >= 0 ? "text-emerald-400" : "text-rose-400"
+                                    }`}
+                                  >
+                                    {totalReportPnl >= 0 ? "+" : "-"}₹
+                                    {Math.abs(totalReportPnl).toLocaleString("en-IN", {
+                                      minimumFractionDigits: 2,
+                                      maximumFractionDigits: 2,
+                                    })}
+                                  </span>
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-2 px-2 text-right text-white uppercase text-xs font-bold tracking-wider">
+                              Total
+                            </td>
+                            <td
+                              className={`py-2 px-2 text-right text-sm font-mono tabular-nums font-bold ${
                                 totalReportUnrealized >= 0 ? "text-emerald-400" : "text-rose-400"
                               }`}
                             >
@@ -1126,27 +1136,25 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                                 minimumFractionDigits: 2,
                                 maximumFractionDigits: 2,
                               })}
-                            </span>
-                          </span>
-                        </div>
-                      </td>
-                      <td className="py-2 px-2 text-right text-white uppercase text-xs font-bold tracking-wider">
-                        Total
-                      </td>
-                      <td
-                        className={`py-2 px-2 text-right text-sm font-mono tabular-nums font-bold ${
-                          totalReportPnl >= 0 ? "text-emerald-400" : "text-rose-400"
-                        }`}
-                      >
-                        {totalReportPnl >= 0 ? "+" : "-"}₹
-                        {Math.abs(totalReportPnl).toLocaleString("en-IN", {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}
-                      </td>
-                      <td />
-                    </tr>
-                  </tfoot>
+                            </td>
+                            <td />
+                          </tr>
+
+                          {/* 3. Thick Horizontal Separator Bar Between Running & Completed Trades */}
+                          <tr aria-hidden="true">
+                            <td colSpan={8} className="p-0 border-t-4 border-slate-700/90 bg-slate-950/90">
+                              <div className="px-3 py-1 flex items-center justify-between text-[10px] uppercase tracking-wider font-semibold text-slate-400">
+                                <span>Completed Trades ({closedReportItems.length})</span>
+                              </div>
+                            </td>
+                          </tr>
+
+                          {/* 4. Completed (Closed) Trades */}
+                          {closedReportItems.map(renderReportRow)}
+                        </>
+                      );
+                    })()}
+                  </tbody>
                 </table>
               </div>
 
@@ -1156,160 +1164,6 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                   P&amp;L &amp; Executed Orders Workbook Export (.xlsx)
                 </span>
                 <DownloadReportsControl compact />
-              </div>
-
-              {/* Hourly & Post-Market Trade Autopsy Coach Cards (Stacked Newest-First) */}
-              <div className="p-3 border-t border-cockpit-border bg-slate-950/60 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-1.5 text-[11px] font-mono font-bold text-cyan-300">
-                    <Brain className="h-3.5 w-3.5 text-cyan-400" />
-                    <span>AI TRADE AUTOPSY COACH</span>
-                    <span className="text-[9px] px-1.5 py-0.2 rounded bg-cockpit-surface border border-cockpit-border text-cockpit-muted font-normal">
-                      Hourly (10:30–15:35 IST)
-                    </span>
-                  </div>
-                  {onRunTradeAutopsy && (
-                    <button
-                      type="button"
-                      onClick={handleRunAutopsy}
-                      disabled={isRunningAutopsy}
-                      className="px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-[10px] font-mono font-semibold flex items-center space-x-1 transition"
-                    >
-                      <Sparkles className="h-3 w-3" />
-                      <span>{isRunningAutopsy ? "Analyzing..." : "Generate Autopsy"}</span>
-                    </button>
-                  )}
-                </div>
-
-                {(() => {
-                  const autopsyList: TradeAutopsyReport[] =
-                    tradeAutopsy?.history && tradeAutopsy.history.length > 0
-                      ? tradeAutopsy.history
-                      : tradeAutopsy
-                      ? [tradeAutopsy]
-                      : [];
-
-                  if (autopsyList.length === 0) {
-                    return (
-                      <div className="text-[10px] font-mono text-cockpit-muted">
-                        Scheduled automatically at 10:30, 11:30, 12:30, 13:30, 14:30, and 15:35 IST — or click Generate Autopsy for instant review.
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <div className="space-y-2.5">
-                      {autopsyList.map((entry, reviewIdx) => {
-                        const timeLabel =
-                          entry.generated_time_label || formatIstDateTime(entry.generated_at_ist);
-                        return (
-                          <div
-                            key={`autopsy-${entry.generated_at_ist}-${reviewIdx}`}
-                            className="w-full p-2.5 rounded-lg bg-cockpit-surface/75 border border-cockpit-border space-y-2 text-[11px] font-mono"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cockpit-border/60 pb-1.5">
-                              <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 font-bold text-[10px]">
-                                {timeLabel}
-                              </span>
-                              <span className="text-[10px] text-cockpit-muted">
-                                Trades {entry.session_scorecard.total_trades} • WR{" "}
-                                {entry.session_scorecard.win_rate_pct}% • PF{" "}
-                                {entry.session_scorecard.profit_factor} • {entry.source}
-                              </span>
-                            </div>
-
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                              <div className="space-y-1">
-                                <div className="text-[10px] uppercase text-cockpit-muted font-bold">
-                                  Diagnosis
-                                </div>
-                                {entry.loss_and_trap_diagnosis.map((d, idx) => (
-                                  <div key={`diag-${idx}`} className="text-slate-300 leading-snug">
-                                    • {d}
-                                  </div>
-                                ))}
-                              </div>
-                              <div className="space-y-1">
-                                <div className="text-[10px] uppercase text-cockpit-muted font-bold">
-                                  Parameter Recommendations
-                                </div>
-                                {entry.parameter_recommendations.map((r, idx) => (
-                                  <div key={`rec-${idx}`} className="text-emerald-300 leading-snug">
-                                    • {r}
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-
-                            {entry.suggested_toggle_actions && entry.suggested_toggle_actions.length > 0 && (
-                              <div className="pt-1.5 border-t border-cockpit-border/50 space-y-1.5">
-                                <div className="text-[10px] uppercase font-bold text-amber-300 tracking-wide">
-                                  SUGGESTED TOGGLE ACTIONS (Settings &amp; Keys)
-                                </div>
-                                <div className="flex flex-wrap gap-1.5">
-                                  {entry.suggested_toggle_actions.map((act, actIdx) => {
-                                    const toggleStateKey = `${entry.generated_at_ist}-${act.setting_key}-${actIdx}`;
-                                    const liveVal = runtimeSettings
-                                      ? (runtimeSettings as any)[act.setting_key]
-                                      : entry.active_runtime_toggles?.[act.setting_key];
-                                    const isAlreadyActive =
-                                      liveVal !== undefined &&
-                                      String(liveVal) === String(act.recommended_value);
-                                    const isApplied = !!appliedToggles[toggleStateKey] || isAlreadyActive;
-                                    return (
-                                      <div
-                                        key={toggleStateKey}
-                                        title={act.reason}
-                                        className={`inline-flex items-center space-x-1.5 px-2 py-1 rounded bg-slate-900 border text-[10px] ${
-                                          isAlreadyActive
-                                            ? "border-emerald-500/40"
-                                            : "border-amber-500/40"
-                                        }`}
-                                      >
-                                        <span
-                                          className={`font-bold ${
-                                            isAlreadyActive ? "text-emerald-300" : "text-amber-300"
-                                          }`}
-                                        >
-                                          {act.action}
-                                        </span>
-                                        {onApplySettingToggle && (
-                                          <button
-                                            type="button"
-                                            onClick={async () => {
-                                              const res = await onApplySettingToggle(
-                                                act.setting_key,
-                                                act.recommended_value
-                                              );
-                                              if (res.success) {
-                                                setAppliedToggles((prev) => ({
-                                                  ...prev,
-                                                  [toggleStateKey]: true,
-                                                }));
-                                              }
-                                            }}
-                                            disabled={isApplied}
-                                            className={`px-1.5 py-0.2 rounded font-bold border transition ${
-                                              isApplied
-                                                ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
-                                                : "bg-cockpit-blue/20 hover:bg-cockpit-blue/35 text-cyan-300 border-cyan-500/40"
-                                            }`}
-                                          >
-                                            {isAlreadyActive ? "✓ ACTIVE" : isApplied ? "Applied ✓" : "Apply"}
-                                          </button>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  );
-                })()}
               </div>
             </div>
           )}

@@ -23,7 +23,6 @@ import {
   TelemetryEnvelope,
   Tick,
   TimeframeCode,
-  TradeAutopsyReport,
 } from "@/types/telemetry";
 import { isMarketHoursIST } from "@/lib/istTime";
 import { computeOpenPositionMetrics } from "@/lib/pnl";
@@ -79,7 +78,6 @@ export function useTrillionaireStream() {
   const [riskAlerts, setRiskAlerts] = useState<RiskAlert[]>([]);
   const [profiles, setProfiles] = useState<StockProfile[]>([]);
   const [sentinelSummary, setSentinelSummary] = useState<SentinelSummary | null>(null);
-  const [tradeAutopsy, setTradeAutopsy] = useState<TradeAutopsyReport | null>(null);
   const [funnelLogs, setFunnelLogs] = useState<FunnelLog[]>([]);
   const [runtimeSettings, setRuntimeSettings] = useState<RuntimeSettings | null>(null);
   const [selectedSymbol, setSelectedSymbol] = useState<string>("RELIANCE");
@@ -99,7 +97,7 @@ export function useTrillionaireStream() {
   const fetchInitialState = useCallback(async () => {
     try {
       const apiBase = getApiBaseUrl();
-      const [statusRes, posRes, ordRes, closedRes, sentinelRes, summaryRes, autopsyRes, funnelRes, settingsRes] = await Promise.allSettled([
+      const [statusRes, posRes, ordRes, closedRes, sentinelRes, summaryRes, funnelRes, settingsRes] = await Promise.allSettled([
         fetch(`${apiBase}/api/v1/status`),
         fetch(`${apiBase}/api/v1/positions`),
         fetch(`${apiBase}/api/v1/orders`),
@@ -110,7 +108,6 @@ export function useTrillionaireStream() {
             "X-API-Key": ADMIN_KEY,
           },
         }),
-        fetch(`${apiBase}/api/v1/sentinel/autopsy?auto_generate=false`),
         fetch(`${apiBase}/api/v1/funnel/logs?stage=ALL&limit=500`),
         fetch(`${apiBase}/api/v1/settings`, {
           headers: {
@@ -145,12 +142,6 @@ export function useTrillionaireStream() {
       if (summaryRes.status === "fulfilled" && summaryRes.value.ok) {
         const summ = await summaryRes.value.json();
         setSentinelSummary(summ);
-      }
-      if (autopsyRes.status === "fulfilled" && autopsyRes.value.ok) {
-        const aut = await autopsyRes.value.json();
-        if (aut && typeof aut === "object" && aut.trade_date) {
-          setTradeAutopsy(aut);
-        }
       }
       if (funnelRes.status === "fulfilled" && funnelRes.value.ok) {
         const fData = await funnelRes.value.json();
@@ -341,13 +332,6 @@ export function useTrillionaireStream() {
         setFunnelLogs((prev) => [log, ...prev.filter((item) => item.id !== log.id).slice(0, 499)]);
         break;
       }
-      case "AUTOPSY_UPDATED": {
-        const rep = envelope.payload;
-        if (rep && typeof rep === "object") {
-          setTradeAutopsy(rep);
-        }
-        break;
-      }
       default:
         break;
     }
@@ -526,26 +510,6 @@ export function useTrillionaireStream() {
     } catch (e) {
       console.warn("[TELEMETRY REST] Sentinel summary refresh error:", e);
     }
-  }, []);
-
-  const runTradeAutopsy = useCallback(async () => {
-    try {
-      const apiBase = getApiBaseUrl();
-      const res = await fetch(`${apiBase}/api/v1/sentinel/autopsy/run`, {
-        method: "POST",
-        headers: {
-          "X-API-Key": ADMIN_KEY,
-        },
-      });
-      if (res.ok) {
-        const data: TradeAutopsyReport = await res.json();
-        setTradeAutopsy(data);
-        return data;
-      }
-    } catch (e) {
-      console.warn("[AUTOPSY] Run error:", e);
-    }
-    return null;
   }, []);
 
   useEffect(() => {
@@ -755,7 +719,6 @@ export function useTrillionaireStream() {
     riskAlerts,
     profiles,
     sentinelSummary,
-    tradeAutopsy,
     funnelLogs,
     runtimeSettings,
     selectedSymbol,
@@ -778,6 +741,5 @@ export function useTrillionaireStream() {
     overrideSentinelLock,
     refreshState: fetchInitialState,
     refreshSentinelSummary,
-    runTradeAutopsy,
   };
 }
