@@ -9,6 +9,7 @@ import {
   IPriceLine,
   ISeriesApi,
   LineStyle,
+  LogicalRange,
   SeriesMarker,
   Time,
 } from "lightweight-charts";
@@ -33,6 +34,24 @@ interface InteractiveChartPanelProps {
   closedTrades?: ClosedTrade[];
   timeframe?: TimeframeCode;
   onTimeframeChange?: (tf: TimeframeCode) => void;
+}
+
+interface ChartBarPoint {
+  time: Time;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  vwap: number;
+  ema_200: number;
+}
+
+interface MacdPoint {
+  time: Time;
+  macd: number;
+  signal: number;
+  histogram: number;
 }
 
 const TIMEFRAME_BUTTONS: { label: string; value: TimeframeCode }[] = [
@@ -66,6 +85,65 @@ function formatTimeSecToIST(time: Time, includeDate: boolean): string {
   return String(time);
 }
 
+function computeMacdSeries(bars: ChartBarPoint[], fast = 12, slow = 26, signalPeriod = 9): MacdPoint[] {
+  if (bars.length === 0) return [];
+  const aFast = 2 / (fast + 1);
+  const aSlow = 2 / (slow + 1);
+  const aSig = 2 / (signalPeriod + 1);
+
+  let emaFast = bars[0].close;
+  let emaSlow = bars[0].close;
+  let sigLine = 0;
+
+  return bars.map((bar, idx) => {
+    if (idx > 0) {
+      emaFast = bar.close * aFast + emaFast * (1 - aFast);
+      emaSlow = bar.close * aSlow + emaSlow * (1 - aSlow);
+    }
+    const macd = emaFast - emaSlow;
+    sigLine = idx === 0 ? macd : macd * aSig + sigLine * (1 - aSig);
+    return {
+      time: bar.time,
+      macd: Math.round(macd * 1000) / 1000,
+      signal: Math.round(sigLine * 1000) / 1000,
+      histogram: Math.round((macd - sigLine) * 1000) / 1000,
+    };
+  });
+}
+
+function computeDailyCpr(bars: ChartBarPoint[]): { pivot: number; tc: number; bc: number } | null {
+  if (bars.length < 2) return null;
+  const byDate = new Map<string, ChartBarPoint[]>();
+  for (const bar of bars) {
+    const dateKey = new Date(Number(bar.time) * 1000).toLocaleDateString("en-CA", {
+      timeZone: "Asia/Kolkata",
+    });
+    const group = byDate.get(dateKey) || [];
+    group.push(bar);
+    byDate.set(dateKey, group);
+  }
+
+  const dates = Array.from(byDate.keys()).sort();
+  if (dates.length < 2) return null;
+
+  // Compute Central Pivot Range from previous completed session's H / L / C
+  const prevBars = byDate.get(dates[dates.length - 2]) || [];
+  if (prevBars.length === 0) return null;
+
+  const prevHigh = Math.max(...prevBars.map((b) => b.high));
+  const prevLow = Math.min(...prevBars.map((b) => b.low));
+  const prevClose = prevBars[prevBars.length - 1].close;
+
+  const pivot = (prevHigh + prevLow + prevClose) / 3;
+  const bcRaw = (prevHigh + prevLow) / 2;
+  const tcRaw = 2 * pivot - bcRaw;
+  return {
+    pivot: Math.round(pivot * 100) / 100,
+    tc: Math.round(Math.max(tcRaw, bcRaw) * 100) / 100,
+    bc: Math.round(Math.min(tcRaw, bcRaw) * 100) / 100,
+  };
+}
+
 export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
   symbol,
   profile,
@@ -78,22 +156,34 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
   onTimeframeChange,
 }) => {
   const chartContainerRef = useRef<HTMLDivElement>(null);
+  const macdContainerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const macdChartRef = useRef<IChartApi | null>(null);
+
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const vwapSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const ema200SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
-  const priceLinesRef = useRef<IPriceLine[]>([]);
 
-  // User manual pan/zoom interaction flag
+  const macdHistSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const macdLineSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const macdSignalSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+
+  const priceLinesRef = useRef<IPriceLine[]>([]);
+  const cprLinesRef = useRef<IPriceLine[]>([]);
+
+  // User manual pan/zoom interaction flag & bidirectional range lock
   const userManuallyZoomedRef = useRef<boolean>(false);
+  const syncingRangeRef = useRef<boolean>(false);
 
   const [showVwap, setShowVwap] = useState(true);
   const [showEma200, setShowEma200] = useState(true);
+  const [showCpr, setShowCpr] = useState(true);
+  const [showMacd, setShowMacd] = useState(true);
   const [showVolume, setShowVolume] = useState(true);
 
   // Sort and deduplicate candles by epoch timestamp for Lightweight Charts
-  const chartData = useMemo(() => {
+  const chartData: ChartBarPoint[] = useMemo(() => {
     if (candles && candles.length > 0) {
       const sorted = candles
         .slice()
@@ -121,7 +211,6 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
       }));
     }
 
-    // Fallback seed bar based on current tick when warm-up data is still loading
     const basePrice = tick?.ltp || 2500;
     const nowSec = Math.floor(Date.now() / 1000);
     return [
@@ -147,6 +236,9 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
       },
     ];
   }, [candles, tick]);
+
+  const cprLevels = useMemo(() => computeDailyCpr(chartData), [chartData]);
+  const macdData = useMemo(() => computeMacdSeries(chartData), [chartData]);
 
   // Snap marker epochs to the closest available candle timestamp so markers always render cleanly
   const snapToCandleTime = useCallback(
@@ -260,15 +352,18 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
     const totalBars = chartData.length;
     if (totalBars <= 90) {
       chart.timeScale().fitContent();
+      macdChartRef.current?.timeScale().fitContent();
     } else {
-      chart.timeScale().setVisibleLogicalRange({
+      const range = {
         from: Math.max(0, totalBars - 75),
         to: totalBars + 3,
-      });
+      };
+      chart.timeScale().setVisibleLogicalRange(range);
+      macdChartRef.current?.timeScale().setVisibleLogicalRange(range);
     }
   }, [chartData.length]);
 
-  // Initialize TradingView Lightweight Chart with IST Localization
+  // Initialize Main Candlestick Chart
   useEffect(() => {
     if (!chartContainerRef.current) return;
 
@@ -343,6 +438,17 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
     vwapSeriesRef.current = vwapSeries;
     ema200SeriesRef.current = ema200Series;
 
+    const handleMainRangeChange = (range: LogicalRange | null) => {
+      if (!range || syncingRangeRef.current || !macdChartRef.current) return;
+      syncingRangeRef.current = true;
+      try {
+        macdChartRef.current.timeScale().setVisibleLogicalRange(range);
+      } finally {
+        syncingRangeRef.current = false;
+      }
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(handleMainRangeChange);
+
     const container = chartContainerRef.current;
     const handleUserInteraction = () => {
       userManuallyZoomedRef.current = true;
@@ -366,17 +472,123 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
     handleResize();
 
     return () => {
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleMainRangeChange);
       resizeObserver.disconnect();
       container.removeEventListener("wheel", handleUserInteraction);
       container.removeEventListener("pointerdown", handleUserInteraction);
       container.removeEventListener("touchstart", handleUserInteraction);
       window.removeEventListener("resize", handleResize);
       priceLinesRef.current = [];
+      cprLinesRef.current = [];
       chart.remove();
+      chartRef.current = null;
     };
   }, []);
 
-  // Update chart series data & markers
+  // Initialize & Sync MACD (12, 26, 9) Sub-Pane Chart
+  useEffect(() => {
+    if (!showMacd || !macdContainerRef.current) {
+      macdChartRef.current = null;
+      macdHistSeriesRef.current = null;
+      macdLineSeriesRef.current = null;
+      macdSignalSeriesRef.current = null;
+      return;
+    }
+
+    const macdChart = createChart(macdContainerRef.current, {
+      layout: {
+        background: { type: ColorType.Solid, color: "#090D16" },
+        textColor: "#94A3B8",
+        fontSize: 10,
+        fontFamily: "JetBrains Mono, monospace",
+      },
+      localization: {
+        locale: "en-IN",
+        timeFormatter: (time: Time) => formatTimeSecToIST(time, true),
+      },
+      grid: {
+        vertLines: { color: "#1F2B44" },
+        horzLines: { color: "#1F2B44" },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: { color: "#38BDF8", width: 1, style: 2 },
+        horzLine: { color: "#38BDF8", width: 1, style: 2 },
+      },
+      rightPriceScale: {
+        borderColor: "#1F2B44",
+        autoScale: true,
+        scaleMargins: { top: 0.12, bottom: 0.12 },
+      },
+      timeScale: {
+        borderColor: "#1F2B44",
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 5,
+        tickMarkFormatter: (time: Time) => formatTimeSecToIST(time, false),
+      },
+    });
+
+    const histSeries = macdChart.addHistogramSeries({
+      priceFormat: { type: "price", precision: 2, minMove: 0.01 },
+      priceLineVisible: false,
+    });
+    const macdLine = macdChart.addLineSeries({
+      color: "#38BDF8",
+      lineWidth: 2,
+      title: "MACD",
+      priceLineVisible: false,
+    });
+    const signalLine = macdChart.addLineSeries({
+      color: "#F59E0B",
+      lineWidth: 1,
+      title: "Signal",
+      priceLineVisible: false,
+    });
+
+    macdChartRef.current = macdChart;
+    macdHistSeriesRef.current = histSeries;
+    macdLineSeriesRef.current = macdLine;
+    macdSignalSeriesRef.current = signalLine;
+
+    const handleMacdRangeChange = (range: LogicalRange | null) => {
+      if (!range || syncingRangeRef.current || !chartRef.current) return;
+      syncingRangeRef.current = true;
+      try {
+        chartRef.current.timeScale().setVisibleLogicalRange(range);
+      } finally {
+        syncingRangeRef.current = false;
+      }
+    };
+    macdChart.timeScale().subscribeVisibleLogicalRangeChange(handleMacdRangeChange);
+
+    const container = macdContainerRef.current;
+    const handleResize = () => {
+      if (macdContainerRef.current) {
+        macdChart.applyOptions({
+          width: macdContainerRef.current.clientWidth,
+          height: macdContainerRef.current.clientHeight,
+        });
+      }
+    };
+    const resizeObserver = new ResizeObserver(() => handleResize());
+    resizeObserver.observe(container);
+    window.addEventListener("resize", handleResize);
+    handleResize();
+
+    return () => {
+      macdChart.timeScale().unsubscribeVisibleLogicalRangeChange(handleMacdRangeChange);
+      resizeObserver.disconnect();
+      window.removeEventListener("resize", handleResize);
+      macdChart.remove();
+      macdChartRef.current = null;
+      macdHistSeriesRef.current = null;
+      macdLineSeriesRef.current = null;
+      macdSignalSeriesRef.current = null;
+    };
+  }, [showMacd]);
+
+  // Update main chart series & synchronized MACD series data
   useEffect(() => {
     if (!candleSeriesRef.current || chartData.length === 0) return;
 
@@ -423,7 +635,56 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
     }
 
     candleSeriesRef.current.setMarkers(markers);
-  }, [chartData, showVwap, showEma200, showVolume, markers]);
+
+    if (showMacd && macdHistSeriesRef.current && macdLineSeriesRef.current && macdSignalSeriesRef.current) {
+      macdHistSeriesRef.current.setData(
+        macdData.map((m) => ({
+          time: m.time,
+          value: m.histogram,
+          color: m.histogram >= 0 ? "rgba(16, 185, 129, 0.7)" : "rgba(244, 63, 94, 0.7)",
+        }))
+      );
+      macdLineSeriesRef.current.setData(macdData.map((m) => ({ time: m.time, value: m.macd })));
+      macdSignalSeriesRef.current.setData(macdData.map((m) => ({ time: m.time, value: m.signal })));
+    }
+  }, [chartData, macdData, showVwap, showEma200, showVolume, showMacd, markers]);
+
+  // Draw / refresh daily CPR (TC, Pivot, BC) horizontal reference lines
+  useEffect(() => {
+    const series = candleSeriesRef.current;
+    if (!series) return;
+
+    for (const oldLine of cprLinesRef.current) {
+      try {
+        series.removePriceLine(oldLine);
+      } catch {
+        // Ignore stale handle on unmount
+      }
+    }
+    cprLinesRef.current = [];
+
+    if (!showCpr || !cprLevels) return;
+
+    const specs = [
+      { price: cprLevels.tc, color: "#A855F7", title: "CPR TC" },
+      { price: cprLevels.pivot, color: "#818CF8", title: "PIVOT" },
+      { price: cprLevels.bc, color: "#A855F7", title: "CPR BC" },
+    ];
+    for (const s of specs) {
+      if (s.price > 0) {
+        cprLinesRef.current.push(
+          series.createPriceLine({
+            price: s.price,
+            color: s.color,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: s.title,
+          })
+        );
+      }
+    }
+  }, [cprLevels, showCpr, symbol]);
 
   // Draw / refresh ENTRY, TARGET, and SL dashed price lines cleanly
   useEffect(() => {
@@ -504,6 +765,7 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
 
     if (!userManuallyZoomedRef.current && chartRef.current) {
       chartRef.current.timeScale().scrollToRealTime();
+      macdChartRef.current?.timeScale().scrollToRealTime();
     }
   }, [tick, chartData]);
 
@@ -533,7 +795,7 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
         </div>
 
         {/* Timeframe Switcher + Indicator Toggles */}
-        <div className="flex items-center space-x-2 text-xs font-mono">
+        <div className="flex items-center space-x-1.5 text-xs font-mono">
           {onTimeframeChange && (
             <div className="flex items-center bg-cockpit-surface border border-cockpit-border rounded p-0.5 mr-1">
               {TIMEFRAME_BUTTONS.map((tf) => (
@@ -579,6 +841,32 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
 
           <button
             type="button"
+            onClick={() => setShowCpr(!showCpr)}
+            title="Toggle Daily CPR (TC, Pivot, BC)"
+            className={`px-2 py-1 rounded border transition ${
+              showCpr
+                ? "bg-purple-500/20 border-purple-500/50 text-purple-300 font-bold"
+                : "bg-cockpit-surface border-cockpit-border text-cockpit-muted"
+            }`}
+          >
+            CPR
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowMacd(!showMacd)}
+            title="Toggle MACD (12, 26, 9) Sub-Pane"
+            className={`px-2 py-1 rounded border transition ${
+              showMacd
+                ? "bg-blue-500/20 border-blue-500/50 text-blue-300 font-bold"
+                : "bg-cockpit-surface border-cockpit-border text-cockpit-muted"
+            }`}
+          >
+            MACD
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowVolume(!showVolume)}
             className={`px-2 py-1 rounded border transition ${
               showVolume
@@ -606,9 +894,21 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
         </div>
       </div>
 
-      {/* Chart Canvas Container */}
-      <div className="relative flex-1 w-full min-h-[200px]">
-        <div ref={chartContainerRef} className="absolute inset-0" />
+      {/* Main Price Chart + Synchronized MACD (12, 26, 9) Sub-Pane */}
+      <div className="flex-1 min-h-0 flex flex-col">
+        <div className="relative flex-1 w-full min-h-[160px]">
+          <div ref={chartContainerRef} className="absolute inset-0" />
+        </div>
+        {showMacd && (
+          <div className="relative h-[112px] shrink-0 border-t border-cockpit-border bg-[#090D16]">
+            <div className="absolute top-1 left-3 z-10 text-[9px] font-mono text-slate-400 pointer-events-none flex items-center space-x-2">
+              <span className="font-bold text-slate-300">MACD (12, 26, 9)</span>
+              <span className="text-sky-400">● MACD</span>
+              <span className="text-amber-400">● Signal</span>
+            </div>
+            <div ref={macdContainerRef} className="absolute inset-0" />
+          </div>
+        )}
       </div>
     </div>
   );

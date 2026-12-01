@@ -105,7 +105,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           setTradingMode(data.trading_mode);
           setDataFeeder("ZERODHA_KITE");
           setCapitalTier(data.active_capital_tier);
-          setAllocatedCapital(String(data.allocated_capital ?? 100000));
+          setAllocatedCapital(String(data.allocated_capital ?? 500000));
           setRiskPerTradePct(String(data.risk_per_trade_pct ?? 0.5));
           setKiteUserId(data.kite_user_id || "");
           setEnableTrendStrategy(data.enable_trend_strategy ?? true);

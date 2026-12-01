@@ -1067,7 +1067,7 @@ class OrderManager:
             if is_long
             else tick.ltp <= (pos.average_entry_price - initial_r)
         )
-        if hit_1r:
+        if hit_1r and pos.strategy_name != "NIFTY50_SCALP":
             if not self._breakeven_advanced.get(sym, False):
                 if (pos.stop_loss < pos.average_entry_price) if is_long else (pos.stop_loss > pos.average_entry_price):
                     pos.stop_loss = pos.average_entry_price

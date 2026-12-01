@@ -58,7 +58,7 @@ class PortfolioRiskGatekeeper:
 
         self.tier_name = tier_name or settings.active_capital_tier
         self.allocated_capital: float = (
-            allocated_capital if allocated_capital is not None else float(tier_config.get("allocated_capital", 100000.0))
+            allocated_capital if allocated_capital is not None else float(tier_config.get("allocated_capital", 500000.0))
         )
         self.max_daily_loss_pct: float = (
             max_daily_loss_pct if max_daily_loss_pct is not None else float(tier_config.get("max_daily_loss_pct", 1.5))
@@ -77,7 +77,7 @@ class PortfolioRiskGatekeeper:
             else float(tier_config.get("profit_lock_floor_pct", 0.6))
         )
         self.max_open_positions: int = (
-            max_open_positions if max_open_positions is not None else int(tier_config.get("max_open_positions", 3))
+            max_open_positions if max_open_positions is not None else int(tier_config.get("max_open_positions", 10))
         )
         self.max_mis_leverage: float = (
             max_mis_leverage if max_mis_leverage is not None else float(tier_config.get("max_mis_leverage", 3.0))
@@ -118,12 +118,12 @@ class PortfolioRiskGatekeeper:
         except Exception as e:
             logger.warning(f"Could not load capital tier config from file ({e}), using default fallback.")
             return {
-                "allocated_capital": 100000.0,
+                "allocated_capital": 500000.0,
                 "max_daily_loss_pct": 1.5,
                 "risk_per_trade_pct": 0.5,
                 "profit_lock_trigger_pct": 1.2,
                 "profit_lock_floor_pct": 0.6,
-                "max_open_positions": 3,
+                "max_open_positions": 10,
                 "max_mis_leverage": 3.0,
             }
 
@@ -131,12 +131,12 @@ class PortfolioRiskGatekeeper:
         """Dynamically reconfigures risk limits and allocated capital based on selected capital tier."""
         self.tier_name = tier_name
         tier_config = self._load_tier_config(tier_name)
-        self.allocated_capital = float(tier_config.get("allocated_capital", 100000.0))
+        self.allocated_capital = float(tier_config.get("allocated_capital", 500000.0))
         self.max_daily_loss_pct = float(tier_config.get("max_daily_loss_pct", 1.5))
         self.risk_per_trade_pct = float(tier_config.get("risk_per_trade_pct", 0.5))
         self.profit_lock_trigger_pct = float(tier_config.get("profit_lock_trigger_pct", 1.2))
         self.profit_lock_floor_pct = float(tier_config.get("profit_lock_floor_pct", 0.6))
-        self.max_open_positions = int(tier_config.get("max_open_positions", 3))
+        self.max_open_positions = int(tier_config.get("max_open_positions", 10))
         self.max_mis_leverage = float(tier_config.get("max_mis_leverage", 3.0))
         logger.info(
             f"[RISK TIER UPDATED] Switched to {tier_name}: Capital=Rs.{self.allocated_capital:,.2f}, "
@@ -256,12 +256,12 @@ class PortfolioRiskGatekeeper:
         is_scalp = signal.strategy_name == "NIFTY50_SCALP"
 
         if is_scalp:
-            in_morning_scalp = time(9, 30) <= t <= time(11, 15)
+            in_morning_scalp = time(9, 18) <= t <= time(11, 15)
             in_afternoon_scalp = time(13, 30) <= t <= time(14, 30)
             if not (in_morning_scalp or in_afternoon_scalp):
                 logger.warning(
                     f"[SCALP RISK REJECTED] Cannot size {signal.tradingsymbol}: Time {t.strftime('%H:%M:%S')} "
-                    "outside NIFTY50_SCALP windows (09:30-11:15 / 13:30-14:30 IST)"
+                    "outside NIFTY50_SCALP windows (09:18-11:15 / 13:30-14:30 IST)"
                 )
                 return 0
         else:

@@ -313,12 +313,12 @@ def test_capital_tiers_loading():
         assert tier in tiers, f"Expected {tier} in capital_tiers.yaml"
 
     tier0 = tiers["TIER_0_PAPER"]
-    assert tier0["allocated_capital"] == 100000.0
+    assert tier0["allocated_capital"] == 500000.0
     assert tier0["max_daily_loss_pct"] == 1.5
     assert tier0["risk_per_trade_pct"] == 0.5
     assert tier0["profit_lock_trigger_pct"] == 1.2
     assert tier0["profit_lock_floor_pct"] == 0.6
-    assert tier0["max_open_positions"] == 3
+    assert tier0["max_open_positions"] == 10
     assert tier0["max_mis_leverage"] == 3.0
     assert tier0["is_live"] is False
 
@@ -336,7 +336,7 @@ def test_capital_tiers_loading():
 
     # Active tier config fetching
     active_config = settings.get_active_capital_tier_config()
-    assert active_config["allocated_capital"] == 100000.0
+    assert active_config["allocated_capital"] == tiers[settings.active_capital_tier]["allocated_capital"]
 
 
 def test_sector_map_loading():

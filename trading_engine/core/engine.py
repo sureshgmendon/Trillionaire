@@ -90,7 +90,10 @@ class TrillionaireEngine:
         )
         if getattr(self.nifty50_scalper, "strategy_runner", None) is None:
             self.nifty50_scalper.strategy_runner = self.strategy_runner
-        self.bus.subscribe(CandleCloseEvent, self.nifty50_scalper.on_candle_close)
+        if hasattr(self.bus, "subscribe") and self.nifty50_scalper.on_candle_close not in self.bus._subscribers.get(
+            CandleCloseEvent, []
+        ):
+            self.bus.subscribe(CandleCloseEvent, self.nifty50_scalper.on_candle_close)
 
         # 4. Portfolio Risk Gatekeeper
         self.risk_gatekeeper = risk_gatekeeper or PortfolioRiskGatekeeper(
@@ -145,6 +148,8 @@ class TrillionaireEngine:
 
         if hasattr(self.strategy_runner, "open_positions"):
             self.strategy_runner.open_positions = self.order_manager.open_positions
+        if hasattr(self.nifty50_scalper, "open_positions"):
+            self.nifty50_scalper.open_positions = self.order_manager.open_positions
 
         self._live_broker = self.broker
 
@@ -160,10 +165,8 @@ class TrillionaireEngine:
         self.trading_paused = False
         self.current_trade_date: Optional[date] = None
 
-        # Wire reactive signal & scalper candle routing on EventBus
+        # Wire reactive signal routing on EventBus (scalper subscribed once in __init__)
         self.bus.subscribe(SignalEvent, self.on_signal)
-        if hasattr(self, "nifty50_scalper") and self.nifty50_scalper is not None:
-            self.bus.subscribe(CandleCloseEvent, self.nifty50_scalper.on_candle_close)
 
         logger.info(
             f"TrillionaireEngine initialized [Mode: {self.trading_mode.value}, Feeder: {self.data_feeder.value}, Tier: {self.risk_gatekeeper.tier_name}]"
@@ -336,10 +339,8 @@ class TrillionaireEngine:
         self.booted_at_ist = datetime.now(IST_TZ)
         self.data_feeder = DataFeederType.ZERODHA_KITE
 
-        # Wire reactive signal & scalper candle routing on EventBus
+        # Wire reactive signal routing on EventBus (scalper subscribed once in __init__)
         self.bus.subscribe(SignalEvent, self.on_signal)
-        if hasattr(self, "nifty50_scalper") and self.nifty50_scalper is not None:
-            self.bus.subscribe(CandleCloseEvent, self.nifty50_scalper.on_candle_close)
 
         # In PAPER mode, ensure OrderManager routes through PaperBroker
         if self.trading_mode == TradingMode.PAPER:

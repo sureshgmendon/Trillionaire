@@ -118,7 +118,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   const liveUnrealizedPnl = propUnrealizedPnl ?? fallbackUnrealizedPnl;
   const liveRealizedPnl = propRealizedPnl ?? fallbackRealizedPnl;
   const totalDailyMtm = propDailyMtm ?? Math.round((liveRealizedPnl + liveUnrealizedPnl) * 100) / 100;
-  const allocatedCapital = status?.allocated_capital || 100000;
+  const allocatedCapital = status?.allocated_capital || 500000;
   const mtmPct = allocatedCapital > 0 ? (totalDailyMtm / allocatedCapital) * 100 : 0;
   const isProfit = totalDailyMtm >= 0;
 

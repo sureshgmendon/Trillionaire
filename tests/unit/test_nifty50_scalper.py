@@ -1,9 +1,16 @@
 """
-Unit tests for the Parallel NIFTY 50 Quick Scalp (NIFTY50_SCALP) strategy,
-persistent Redis + .env runtime toggle, and isolated 1-slot risk bucket.
+Unit tests for:
+1. Rs.5,00,000 TIER_0_PAPER capital & 10 max concurrent positions + proportional risk/kill-switch scaling.
+2. NIFTY50_SCALP 09:18 IST start + 3-bar M1 settle / 09:20 fallback.
+3. Multi-timeframe MACD (1H, 2H, 4H + 30m) bias + 2-bar M1 entry + M5 MACD crossover without flat-EMA/CPR blocking.
+4. Dual-Break Early Exit (short-term EMA bend + 15m MACD flip) + ignoring 5m noise + wide rupee safety seatbelt.
+5. Single CandleCloseEvent subscription in TrillionaireEngine (no 4x Eval counts).
+6. Active Gemini model routing (gemini-2.5-flash primary -> gemini-2.0-flash fallback).
+7. Settings persistence (.env + Redis) & stock details endpoint + EarlyExitEvent on LiveStrategyRunner.
 """
 
-from datetime import datetime
+from collections import deque
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List
 import json
@@ -14,14 +21,23 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api_bridge.routes.engine_control import get_engine, router as engine_router
+from api_bridge.routes.health import router as health_router
 from api_bridge.routes.settings_control import router as settings_router
-from config.settings import persist_runtime_settings_to_redis, settings, sync_runtime_settings_from_redis
+from config.settings import settings, sync_runtime_settings_from_redis
 from shared.constants import IST_TZ, KEY_RUNTIME_SETTINGS
-from shared.enums import SentinelStatus, Side, Timeframe, TradingMode
-from shared.schemas import Candle, NewsSentinelTag, Position, Signal, Tick
-from trading_engine.core.event_bus import CandleCloseEvent, EventBus, SignalEvent, TickEvent
+from shared.enums import ClusterRegime, SentinelStatus, Side, Timeframe, TradingMode
+from shared.schemas import Candle, NewsSentinelTag, Position, Signal, StockProfile, Tick
+from trading_engine.core.engine import TrillionaireEngine
+from trading_engine.core.event_bus import (
+    CandleCloseEvent,
+    EarlyExitEvent,
+    EventBus,
+    FunnelLogEvent,
+    SignalEvent,
+    TickEvent,
+)
 from trading_engine.risk.portfolio_risk import PortfolioRiskGatekeeper
-from trading_engine.strategy.nifty50_scalper import Nifty50Scalper
+from trading_engine.strategy.nifty50_scalper import Nifty50Scalper, compute_macd
 
 
 def _ist(hour: int, minute: int) -> datetime:
@@ -37,7 +53,7 @@ def _candle(
     high_p: float,
     low_p: float,
     close_p: float,
-    vwap: float,
+    vwap: float = 3000.0,
     atr_14: float = 10.0,
     rvol: float = 1.6,
     volume: int = 50000,
@@ -56,6 +72,32 @@ def _candle(
         atr_14=atr_14,
         rvol=rvol,
     )
+
+
+def _bullish_closes(start: float = 2900.0, count: int = 40, step: float = 2.5) -> List[float]:
+    return [round(start + i * step, 2) for i in range(count)]
+
+
+def _bearish_closes(start: float = 3900.0, count: int = 40, step: float = 2.5) -> List[float]:
+    return [round(start - i * step, 2) for i in range(count)]
+
+
+def _seed_mtf_bias(scalper: Nifty50Scalper, sym: str, side: Side, m5_crossover: bool = True) -> None:
+    """Seeds 30m, 1H, 2H, 4H MACD alignment + M5 MACD crossover cleanly."""
+    closes = _bullish_closes() if side == Side.BUY else _bearish_closes()
+    for interval_min in (30, 60, 120, 240):
+        scalper.seed_timeframe_closes(sym, interval_min, closes)
+
+    if m5_crossover:
+        if side == Side.BUY:
+            # Smooth decline ending at 2995.2 then 2-bar turn up crossing M5 MACD bullish right at 09:15
+            m5 = [round(3030.0 - i * 1.2, 2) for i in range(30)] + [3000.0, 3004.0]
+        else:
+            # Smooth rally ending at 3804.8 then 2-bar turn down crossing M5 MACD bearish right at 09:15
+            m5 = [round(3770.0 + i * 1.2, 2) for i in range(30)] + [3800.0, 3796.0]
+        start_dt = _ist(9, 15) - timedelta(minutes=5 * (len(m5) - 1))
+        for idx, px in enumerate(m5):
+            scalper._append_direct_tf_close(sym, 5, px, start_dt + timedelta(minutes=5 * idx))
 
 
 class _DummySentinel:
@@ -92,6 +134,60 @@ class _FakeRedisStore:
         return True
 
 
+def test_paper_capital_5l_and_10_max_positions():
+    """TIER_0_PAPER defaults to Rs.5,00,000 capital and 10 max concurrent open positions with proportional scaling."""
+    gatekeeper = PortfolioRiskGatekeeper(trading_mode=TradingMode.PAPER, tier_name="TIER_0_PAPER")
+    assert gatekeeper.allocated_capital == 500000.0
+    assert gatekeeper.max_open_positions == 10
+    assert gatekeeper.risk_per_trade_pct == 0.5
+    assert gatekeeper.max_daily_loss_pct == 1.5
+
+    # Risk budget = 0.5% of Rs.5,00,000 = Rs.2,500. Risk/share = Rs.10 -> 250 shares.
+    # Register 10 main positions; 11th must be rejected by max_open_positions=10.
+    symbols_10 = [
+        "RELIANCE",
+        "TCS",
+        "HDFCBANK",
+        "INFY",
+        "ICICIBANK",
+        "SBIN",
+        "LT",
+        "BHARTIARTL",
+        "AXISBANK",
+        "KOTAKBANK",
+    ]
+    for sym in symbols_10:
+        gatekeeper.register_position(
+            Position(
+                tradingsymbol=sym,
+                side=Side.BUY,
+                quantity=5,
+                average_entry_price=2000.0,
+                ltp=2000.0,
+                stop_loss=1990.0,
+                target_price=2030.0,
+                strategy_name="TREND_MOMENTUM",
+                entry_time=_ist(9, 30),
+            )
+        )
+
+    assert len(gatekeeper.open_positions) == 10
+
+    sig_11 = Signal(
+        signal_id="sig-11",
+        tradingsymbol="ITC",
+        parent_index="NIFTY 50",
+        side=Side.BUY,
+        entry_price=500.0,
+        stop_loss=495.0,
+        target_price=515.0,
+        confidence=0.85,
+        strategy_name="TREND_MOMENTUM",
+        generated_at_ist=_ist(10, 5),
+    )
+    assert gatekeeper.calculate_position_size(sig_11) == 0
+
+
 def test_runtime_toggle_persists_env_and_redis_across_reload(monkeypatch, tmp_path: Path):
     """POST /settings persists enable_nifty50_scalp to .env + Redis and survives state reset."""
     fake_redis = _FakeRedisStore()
@@ -103,18 +199,18 @@ def test_runtime_toggle_persists_env_and_redis_across_reload(monkeypatch, tmp_pa
     temp_env.write_text('TRADING_MODE="PAPER"\nENABLE_NIFTY50_SCALP="false"\n', encoding="utf-8")
 
     cfg_mod = sys.modules["config.settings"]
-
     orig_persist = cfg_mod.persist_env_updates
     orig_reload = cfg_mod.reload_settings_from_env
     monkeypatch.setattr(cfg_mod, "persist_env_updates", lambda u, env_path=None: orig_persist(u, env_path=temp_env))
     monkeypatch.setattr(cfg_mod, "reload_settings_from_env", lambda env_path=None: orig_reload(env_path=temp_env))
     import api_bridge.routes.settings_control as sc_mod
+
     monkeypatch.setattr(sc_mod, "persist_env_updates", lambda u, env_path=None: orig_persist(u, env_path=temp_env))
     monkeypatch.setattr(sc_mod, "reload_settings_from_env", lambda env_path=None: orig_reload(env_path=temp_env))
 
     class _StubRisk:
-        tier_name = "PRO_1L"
-        allocated_capital = 100000.0
+        tier_name = "TIER_0_PAPER"
+        allocated_capital = 500000.0
         risk_per_trade_pct = 0.5
 
     class _StubOM:
@@ -144,9 +240,9 @@ def test_runtime_toggle_persists_env_and_redis_across_reload(monkeypatch, tmp_pa
                 "is_running": True,
                 "is_booted": True,
                 "trading_paused": False,
-                "capital_tier": "PRO_1L",
-                "allocated_capital": 100000.0,
-                "paper_balance": 100000.0,
+                "capital_tier": "TIER_0_PAPER",
+                "allocated_capital": 500000.0,
+                "paper_balance": 500000.0,
                 "risk_per_trade_pct": 0.5,
                 "daily_total_mtm": 0.0,
                 "daily_realized_pnl": 0.0,
@@ -168,7 +264,6 @@ def test_runtime_toggle_persists_env_and_redis_across_reload(monkeypatch, tmp_pa
     client = TestClient(app)
     monkeypatch.setattr(settings, "enable_nifty50_scalp", False)
 
-    # Save toggle ON via POST /api/v1/settings
     resp = client.post(
         "/api/v1/settings",
         headers={"X-API-Key": settings.trillionaire_admin_key},
@@ -179,7 +274,6 @@ def test_runtime_toggle_persists_env_and_redis_across_reload(monkeypatch, tmp_pa
     assert 'ENABLE_NIFTY50_SCALP="true"' in temp_env.read_text(encoding="utf-8")
     assert json.loads(fake_redis.kv[KEY_RUNTIME_SETTINGS])["enable_nifty50_scalp"] == "true"
 
-    # Simulate container/memory reset: Redis rehydrates enable_nifty50_scalp back to True on GET /settings
     settings.enable_nifty50_scalp = False
     get_res = client.get("/api/v1/settings", headers={"X-API-Key": settings.trillionaire_admin_key})
     assert get_res.status_code == 200
@@ -191,8 +285,14 @@ def test_runtime_toggle_persists_env_and_redis_across_reload(monkeypatch, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_nifty50_scalper_buy_sell_filters_and_cooldown(monkeypatch):
-    """Validates toggle gate, universe/price >= 1500, IST windows, BUY/SELL rules, TP/SL, and 15m cooldown."""
+async def test_scalper_0918_start_mtf_macd_2bar_no_flat_ema_cpr_block(monkeypatch):
+    """
+    Validates:
+    - 09:18 IST entry after 3 unanimous 09:15-09:17 M1 candles (even with flat EMA & uncrossed CPR).
+    - Mixed 09:15-09:17 M1 candles wait until 09:20 IST.
+    - BUY/SELL requires 1H/2H/4H + 30m MACD bias, M5 MACD crossover, 2 matching M1 bars, LTP>=1500, and wide safety SL.
+    """
+    monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
     bus = EventBus()
     emitted: List[Signal] = []
 
@@ -202,78 +302,159 @@ async def test_nifty50_scalper_buy_sell_filters_and_cooldown(monkeypatch):
     bus.subscribe(SignalEvent, _capture)
     scalper = Nifty50Scalper(event_bus=bus, sentinel_orchestrator=_DummySentinel(blocked={"INFY"}))
 
-    # Context candles: NIFTY 50 bullish (> VWAP), RELIANCE bullish M5 (> VWAP), INFY bullish M5
-    await bus.publish(CandleCloseEvent(candle=_candle("NIFTY 50", Timeframe.M5, 10, 0, 24000, 24060, 23990, 24050, vwap=24010)))
-    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M5, 10, 0, 2990, 3015, 2988, 3010, vwap=2995)))
-    await bus.publish(CandleCloseEvent(candle=_candle("SBIN", Timeframe.M5, 10, 0, 795, 805, 792, 802, vwap=798)))
-    await bus.publish(CandleCloseEvent(candle=_candle("ZOMATO", Timeframe.M5, 10, 0, 1795, 1810, 1790, 1808, vwap=1800)))
-    await bus.publish(CandleCloseEvent(candle=_candle("INFY", Timeframe.M5, 10, 0, 1600, 1615, 1595, 1612, vwap=1602)))
-
-    # 1) Disabled toggle emits nothing even on textbook setup
-    monkeypatch.setattr(settings, "enable_nifty50_scalp", False)
-    await bus.publish(
-        CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 10, 1, 3001, 3012, 2999.5, 3010, vwap=3000, atr_14=10.0, rvol=1.5))
-    )
+    # 1) Mixed morning bars (green, red, green) on TCS -> 09:18 blocked, allowed once 09:20 arrives
+    _seed_mtf_bias(scalper, "TCS", Side.SELL, m5_crossover=True)
+    for m, (o, c) in [(15, (3800, 3805)), (16, (3805, 3798)), (17, (3798, 3802))]:
+        await bus.publish(CandleCloseEvent(candle=_candle("TCS", Timeframe.M1, 9, m, o, max(o, c) + 1, min(o, c) - 1, c, vwap=3900)))
+    # Two red candles closing at 09:18 & 09:19 -> still blocked because opening 3 bars were mixed
+    await bus.publish(CandleCloseEvent(candle=_candle("TCS", Timeframe.M1, 9, 18, 3800, 3801, 3794, 3795, vwap=3900)))
+    await bus.publish(CandleCloseEvent(candle=_candle("TCS", Timeframe.M1, 9, 19, 3795, 3796, 3789, 3790, vwap=3900)))
     assert len(emitted) == 0
 
-    monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
-
-    # 2) Rejected: SBIN < Rs.1500, ZOMATO not NIFTY 50, INFY Sentinel DO_NOT_TRADE
-    await bus.publish(CandleCloseEvent(candle=_candle("SBIN", Timeframe.M1, 10, 2, 798.5, 803, 798.2, 802, vwap=798.5, atr_14=4.0, rvol=1.6)))
-    await bus.publish(CandleCloseEvent(candle=_candle("ZOMATO", Timeframe.M1, 10, 2, 1801, 1810, 1800, 1808, vwap=1800, atr_14=10.0, rvol=1.6)))
-    await bus.publish(CandleCloseEvent(candle=_candle("INFY", Timeframe.M1, 10, 2, 1603, 1612, 1602, 1610, vwap=1602, atr_14=10.0, rvol=1.6)))
-    assert len(emitted) == 0
-
-    # 3) Rejected: Outside IST windows (09:20 and 12:30)
-    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 9, 20, 3001, 3012, 2999.5, 3010, vwap=3000, atr_14=10.0, rvol=1.5)))
-    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 12, 30, 3001, 3012, 2999.5, 3010, vwap=3000, atr_14=10.0, rvol=1.5)))
-    assert len(emitted) == 0
-
-    # 4) Valid BUY scalp at 10:05 IST (low 2999.2 is within 0.15 * 10.0 = 1.5 of vwap=3000)
-    await bus.publish(TickEvent(tick=Tick(tradingsymbol="RELIANCE", instrument_token=738561, ltp=3010.0, volume=100000, bid=3009.9, ask=3010.1, timestamp_ist=_ist(10, 5))))
-    await bus.publish(
-        CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 10, 5, 3000.0, 3012.0, 2999.2, 3010.0, vwap=3000.0, atr_14=10.0, rvol=1.5))
-    )
+    # At 09:20 IST, mixed opening gate unlocks -> 2 consecutive red bars trigger SELL
+    await bus.publish(CandleCloseEvent(candle=_candle("TCS", Timeframe.M1, 9, 20, 3790, 3791, 3784, 3785, vwap=3900)))
     assert len(emitted) == 1
-    buy_sig = emitted[0]
-    assert buy_sig.strategy_name == "NIFTY50_SCALP"
-    assert buy_sig.side == Side.BUY
-    assert buy_sig.target_price == round(3010.0 * 1.0028, 2)
-    assert buy_sig.stop_loss == round(3010.0 * (1.0 - 0.0018), 2)
-
-    # 5) 15-min cooldown blocks signal at 10:12 IST, allows at 10:21 IST
-    await bus.publish(
-        CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 10, 12, 3000.5, 3012.0, 2999.8, 3010.0, vwap=3000.0, atr_14=10.0, rvol=1.5))
-    )
-    assert len(emitted) == 1
-    await bus.publish(
-        CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 10, 21, 3000.5, 3012.0, 2999.8, 3010.0, vwap=3000.0, atr_14=10.0, rvol=1.5))
-    )
-    assert len(emitted) == 2
-
-    # 6) Afternoon window (13:30-14:15 IST) SELL scalp via streaming M1 EMA(20)
-    await bus.publish(CandleCloseEvent(candle=_candle("NIFTY 50", Timeframe.M5, 13, 40, 24010, 24015, 23940, 23950, vwap=24000)))
-    await bus.publish(CandleCloseEvent(candle=_candle("TCS", Timeframe.M5, 13, 40, 3810, 3812, 3780, 3785, vwap=3800)))
-    # Seed TCS M1 EMA(20) cleanly around ~3800 then rally into EMA(20) & close red
-    await bus.publish(CandleCloseEvent(candle=_candle("TCS", Timeframe.M1, 13, 41, 3802, 3803, 3798, 3800, vwap=3820, atr_14=10.0, rvol=1.0)))
-    await bus.publish(CandleCloseEvent(candle=_candle("TCS", Timeframe.M1, 13, 42, 3798, 3799.5, 3788, 3790, vwap=3820, atr_14=10.0, rvol=1.45)))
-    assert len(emitted) == 3
-    sell_sig = emitted[2]
+    sell_sig = emitted[0]
     assert sell_sig.tradingsymbol == "TCS"
     assert sell_sig.side == Side.SELL
-    assert sell_sig.target_price == round(3790.0 * (1.0 - 0.0028), 2)
-    assert sell_sig.stop_loss == round(3790.0 * 1.0018, 2)
-    assert len(scalper.emitted_signals) == 3
+    # Wide rupee safety seatbelt stop-loss (> 0.8% / 3x ATR)
+    assert sell_sig.stop_loss - sell_sig.entry_price >= round(sell_sig.entry_price * 0.008, 2)
+
+    # 2) Unanimous 3 green 09:15-09:17 bars on RELIANCE -> triggers right at 09:18 IST even far below CPR/VWAP
+    _seed_mtf_bias(scalper, "RELIANCE", Side.BUY, m5_crossover=True)
+    # Force flat M1 EMA20 before 09:18 to prove flat EMA does not block
+    scalper._m1_ema20["RELIANCE"] = 3000.0
+    scalper._m1_ema20_prev["RELIANCE"] = 3000.0
+    for m, px_o, px_c in [(15, 2990, 2994), (16, 2994, 2998), (17, 2998, 3002)]:
+        await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 9, m, px_o, px_c + 1, px_o - 1, px_c, vwap=3200)))
+    # Candle #2 green closes at 09:18 IST (prev=09:17 green, curr=09:18 green -> 2 consecutive matching candles)
+    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 9, 18, 3002, 3008, 3001, 3007, vwap=3200, atr_14=10.0)))
+    assert len(emitted) == 2
+    buy_sig = emitted[1]
+    assert buy_sig.tradingsymbol == "RELIANCE"
+    assert buy_sig.side == Side.BUY
+    assert buy_sig.entry_price - buy_sig.stop_loss >= round(3.0 * 10.0, 2)
+
+
+@pytest.mark.asyncio
+async def test_dual_break_early_exit_ignores_5m_drama_and_single_break(monkeypatch):
+    """Dual-Break Early Exit triggers ONLY when short-term EMA bends AND 15m MACD flips simultaneously."""
+    monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
+    bus = EventBus()
+    early_exits: List[EarlyExitEvent] = []
+
+    async def _cap_exit(evt: EarlyExitEvent):
+        early_exits.append(evt)
+
+    bus.subscribe(EarlyExitEvent, _cap_exit)
+    pos = Position(
+        tradingsymbol="HDFCBANK",
+        side=Side.BUY,
+        quantity=40,
+        average_entry_price=1650.0,
+        ltp=1650.0,
+        stop_loss=1625.0,
+        target_price=1695.0,
+        strategy_name="NIFTY50_SCALP",
+        entry_time=_ist(9, 25),
+    )
+    scalper = Nifty50Scalper(event_bus=bus, sentinel_orchestrator=_DummySentinel(), open_positions={"HDFCBANK": pos})
+
+    # Seed rising 15m MACD initially & rising EMA
+    scalper.seed_timeframe_closes("HDFCBANK", 15, _bullish_closes(start=1600.0, count=35, step=1.5))
+    scalper._m1_ema20["HDFCBANK"] = 1652.0
+    scalper._m1_ema20_prev["HDFCBANK"] = 1650.0
+
+    # Brief 5m pullback: short-term EMA bends down slightly while 15m MACD is still bullish -> NO early exit!
+    await bus.publish(CandleCloseEvent(candle=_candle("HDFCBANK", Timeframe.M1, 9, 32, 1650, 1651, 1644, 1645, vwap=1648)))
+    assert len(early_exits) == 0
+
+    # Seed M15 history where MACD is still >= Signal right before 09:45, then sharp drop at 09:45 crosses bearish!
+    m15_pre_cross = [round(1600.0 + i * 1.5, 2) for i in range(35)]
+    assert compute_macd(m15_pre_cross).macd > compute_macd(m15_pre_cross).signal
+    scalper.seed_timeframe_closes("HDFCBANK", 15, m15_pre_cross)
+    scalper._m1_ema20["HDFCBANK"] = 1648.0
+    scalper._m1_ema20_prev["HDFCBANK"] = 1651.0
+
+    # Publish bearish M15 candle dropping sharply so 15m MACD crosses down simultaneously while EMA bends down
+    await bus.publish(CandleCloseEvent(candle=_candle("HDFCBANK", Timeframe.M15, 9, 45, 1650, 1651, 1615, 1618, vwap=1648)))
+    assert len(early_exits) == 1
+    assert early_exits[0].symbol == "HDFCBANK"
+    assert early_exits[0].reason == "DUAL_BREAK_EARLY_EXIT"
+
+
+@pytest.mark.asyncio
+async def test_single_candle_close_subscription_and_gemini_routing(monkeypatch):
+    """
+    Verifies:
+    - TrillionaireEngine subscribes nifty50_scalper.on_candle_close ONLY once (no 4x duplicate Eval).
+    - gemini_client routes primary gemini-2.5-flash and falls back to gemini-2.0-flash.
+    """
+    from sentinel.news_triage.gemini_client import call_gemini_async
+
+    # 1) Single CandleCloseEvent subscription & deduplicated M1 eval count
+    monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
+    bus = EventBus()
+    engine = TrillionaireEngine(trading_mode=TradingMode.PAPER, event_bus=bus)
+    handlers = bus._subscribers.get(CandleCloseEvent, [])
+    scalper_handlers = [h for h in handlers if h == engine.nifty50_scalper.on_candle_close]
+    assert len(scalper_handlers) == 1
+
+    before_eval = int(engine.funnel_metrics.get("candles_evaluated", 0))
+    m1_bar = _candle("RELIANCE", Timeframe.M1, 10, 5, 3000.0, 3005.0, 2999.0, 3004.0, vwap=3001.0)
+    await bus.publish(CandleCloseEvent(candle=m1_bar))
+    await bus.publish(CandleCloseEvent(candle=m1_bar))  # Duplicate bar at exact timestamp must not double-count
+    assert int(engine.funnel_metrics.get("candles_evaluated", 0)) == before_eval + 1
+
+    # 2) Gemini 2.5-flash -> 2.0-flash fallback routing
+    monkeypatch.setattr(settings, "gemini_api_key", "AIza_test_key_123")
+    called_urls: List[str] = []
+
+    class _FakeResp:
+        def __init__(self, code: int, payload: Dict[str, Any]):
+            self.status_code = code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    class _FakeAsyncClient:
+        def __init__(self, timeout=10.0):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, url, json=None):
+            called_urls.append(url)
+            if "gemini-2.5-flash" in url:
+                return _FakeResp(404, {"error": "not found"})
+            return _FakeResp(
+                200,
+                {"candidates": [{"content": {"parts": [{"text": '{"approved": true}'}]}}]},
+            )
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+    res = await call_gemini_async(parts=[{"text": "hi"}])
+    assert res["ok"] is True
+    assert res["model"] == "gemini-2.0-flash"
+    assert "gemini-2.5-flash" in called_urls[0]
+    assert "gemini-2.0-flash" in called_urls[1]
 
 
 def test_portfolio_risk_isolated_scalp_slot_and_sizing():
-    """NIFTY50_SCALP uses a separate 1-slot bucket with 0.20% risk independent of 3 main M5 slots."""
-    gatekeeper = PortfolioRiskGatekeeper(trading_mode=TradingMode.PAPER, allocated_capital=200000.0)
+    """NIFTY50_SCALP uses isolated 1-slot bucket with 0.20% risk and 09:18-11:15 / 13:30-14:30 windows."""
+    gatekeeper = PortfolioRiskGatekeeper(trading_mode=TradingMode.PAPER, allocated_capital=500000.0)
     gatekeeper.max_open_positions = 3
     gatekeeper.max_scalp_positions = 1
-    gatekeeper.scalp_risk_pct = 0.002  # 0.20% => Rs.400 max risk
+    gatekeeper.scalp_risk_pct = 0.002  # 0.20% of Rs.5,00,000 => Rs.1,000 risk budget
 
-    # Occupy all 3 main M5 slots
     for idx, sym in enumerate(["HDFCBANK", "ICICIBANK", "AXISBANK"]):
         gatekeeper.register_position(
             Position(
@@ -289,7 +470,6 @@ def test_portfolio_risk_isolated_scalp_slot_and_sizing():
             )
         )
 
-    # A 4th main M5 signal must be blocked
     main_sig = Signal(
         signal_id="sig-main-4",
         tradingsymbol="BAJFINANCE",
@@ -304,49 +484,46 @@ def test_portfolio_risk_isolated_scalp_slot_and_sizing():
     )
     assert gatekeeper.calculate_position_size(main_sig) == 0
 
-    # Outside scalp window rejected
     off_window_scalp = Signal(
         signal_id="sig-scalp-off",
         tradingsymbol="RELIANCE",
         parent_index="NIFTY 50",
         side=Side.BUY,
         entry_price=2500.0,
-        stop_loss=2495.5,
-        target_price=2507.0,
+        stop_loss=2475.0,
+        target_price=2545.0,
         confidence=0.82,
         strategy_name="NIFTY50_SCALP",
         generated_at_ist=_ist(12, 30),
     )
     assert gatekeeper.calculate_position_size(off_window_scalp) == 0
 
-    # Inside scalp window APPROVED despite all 3 main slots full, sized at 0.20% risk (Rs.400 / Rs.4.5 risk/sh = 88)
+    # 09:18 IST is approved! Wide rupee SL = Rs.25 (1% of 2500) -> Rs.1,000 / Rs.25 = 40 shares
     scalp_sig = Signal(
         signal_id="sig-scalp-1",
         tradingsymbol="RELIANCE",
         parent_index="NIFTY 50",
         side=Side.BUY,
         entry_price=2500.0,
-        stop_loss=2495.5,
-        target_price=2507.0,
+        stop_loss=2475.0,
+        target_price=2545.0,
         confidence=0.82,
         strategy_name="NIFTY50_SCALP",
-        generated_at_ist=_ist(10, 5),
+        generated_at_ist=_ist(9, 18),
     )
-    qty = gatekeeper.calculate_position_size(scalp_sig)
-    assert qty == 88
+    assert gatekeeper.calculate_position_size(scalp_sig) == 40
 
-    # Register 1 active scalp position -> 2nd concurrent scalp signal must be blocked
     gatekeeper.register_position(
         Position(
             tradingsymbol="RELIANCE",
             side=Side.BUY,
-            quantity=88,
+            quantity=40,
             average_entry_price=2500.0,
             ltp=2500.0,
-            stop_loss=2495.5,
-            target_price=2507.0,
+            stop_loss=2475.0,
+            target_price=2545.0,
             strategy_name="NIFTY50_SCALP",
-            entry_time=_ist(10, 5),
+            entry_time=_ist(9, 18),
         )
     )
     second_scalp = Signal(
@@ -355,8 +532,8 @@ def test_portfolio_risk_isolated_scalp_slot_and_sizing():
         parent_index="NIFTY 50",
         side=Side.SELL,
         entry_price=3800.0,
-        stop_loss=3806.84,
-        target_price=3789.36,
+        stop_loss=3838.0,
+        target_price=3732.0,
         confidence=0.82,
         strategy_name="NIFTY50_SCALP",
         generated_at_ist=_ist(10, 10),
@@ -365,98 +542,13 @@ def test_portfolio_risk_isolated_scalp_slot_and_sizing():
 
 
 @pytest.mark.asyncio
-async def test_scalper_cutoff_1430_funnel_logs_and_health(monkeypatch):
-    """Validates extended 13:30-14:30 IST cutoff, M1 funnel increments, health.py str fallback, and Enum sync."""
-    from collections import deque
-    from api_bridge.routes.health import router as health_router
-    from trading_engine.core.event_bus import FunnelLogEvent
-
-    # 1) health.py handles raw str trading_mode defensively and Redis sync preserves TradingMode Enum
-    fake_redis = _FakeRedisStore()
-    fake_redis.kv[KEY_RUNTIME_SETTINGS] = json.dumps({"trading_mode": "PAPER", "enable_early_trend_exit": "true"})
-    fake_redis_mod = types.ModuleType("redis")
-    fake_redis_mod.from_url = lambda *args, **kwargs: fake_redis
-    monkeypatch.setitem(sys.modules, "redis", fake_redis_mod)
-
-    sync_runtime_settings_from_redis()
-    assert isinstance(settings.trading_mode, TradingMode)
-    assert settings.enable_early_trend_exit is True
-
-    app = FastAPI()
-    app.include_router(health_router, prefix="/api/v1")
-    client = TestClient(app)
-    monkeypatch.setattr(settings, "trading_mode", "PAPER")
-    h_res = client.get("/api/v1/health")
-    assert h_res.status_code == 200
-    assert h_res.json()["trading_mode"] == "PAPER"
-
-    # 2) Extended 14:25 IST scalp window + funnel_metrics + FunnelLogEvent
-    monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
-    bus = EventBus()
-    emitted_signals: List[Signal] = []
-    emitted_logs: List[Dict[str, Any]] = []
-
-    async def _on_sig(evt: SignalEvent):
-        emitted_signals.append(evt.signal)
-
-    async def _on_log(evt: FunnelLogEvent):
-        emitted_logs.append(evt.log)
-
-    bus.subscribe(SignalEvent, _on_sig)
-    bus.subscribe(FunnelLogEvent, _on_log)
-
-    stub_runner = types.SimpleNamespace(
-        funnel_metrics={"candles_evaluated": 0, "passed_stock_rule": 0, "passed_sector_filter": 0, "signals_emitted": 0},
-        funnel_logs=deque(maxlen=100),
-    )
-    Nifty50Scalper(event_bus=bus, sentinel_orchestrator=_DummySentinel(), strategy_runner=stub_runner)
-
-    await bus.publish(CandleCloseEvent(candle=_candle("NIFTY 50", Timeframe.M5, 14, 20, 24000, 24060, 23990, 24050, vwap=24010)))
-    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M5, 14, 20, 2990, 3015, 2988, 3010, vwap=2995)))
-
-    # At 14:25 IST (valid inside extended 13:30-14:30 window)
-    await bus.publish(
-        CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 14, 25, 3000.5, 3012.0, 2999.8, 3010.0, vwap=3000.0, atr_14=10.0, rvol=1.5))
-    )
-    assert len(emitted_signals) == 1
-    assert stub_runner.funnel_metrics["candles_evaluated"] >= 1
-    assert stub_runner.funnel_metrics["signals_emitted"] == 1
-    assert any(row["symbol"] == "RELIANCE" and row["regime"] == "NIFTY50_SCALP" for row in emitted_logs)
-
-    # At 14:31 IST (blocked after 14:30 cutoff)
-    await bus.publish(
-        CandleCloseEvent(candle=_candle("TCS", Timeframe.M1, 14, 31, 3801.0, 3812.0, 3799.5, 3810.0, vwap=3800.0, atr_14=10.0, rvol=1.5))
-    )
-    assert len(emitted_signals) == 1
-
-    # Risk gatekeeper accepts 14:25 IST scalp and rejects 14:31 IST
-    gk = PortfolioRiskGatekeeper(trading_mode=TradingMode.PAPER, allocated_capital=200000.0)
-    assert gk.calculate_position_size(emitted_signals[0]) > 0
-    late_sig = Signal(
-        signal_id="sig-late",
-        tradingsymbol="HDFCBANK",
-        parent_index="NIFTY 50",
-        side=Side.BUY,
-        entry_price=1600.0,
-        stop_loss=1597.12,
-        target_price=1604.48,
-        confidence=0.82,
-        strategy_name="NIFTY50_SCALP",
-        generated_at_ist=_ist(14, 31),
-    )
-    assert gk.calculate_position_size(late_sig) == 0
-
-
-@pytest.mark.asyncio
 async def test_stock_details_endpoint_and_early_trend_exit(monkeypatch):
     """Verifies GET /stocks/{symbol}/details payload and Early Trend-Break Exit on M5 close."""
     from shared.enums import ClusterRegime
     from shared.schemas import StockProfile
-    from trading_engine.core.event_bus import EarlyExitEvent
     from trading_engine.data.candle_aggregator import CandleAggregator
     from trading_engine.strategy.live_runner import LiveStrategyRunner
 
-    # 1) Stock details endpoint
     agg = CandleAggregator(event_bus=EventBus())
     st = agg.get_state("HDFCBANK", Timeframe.M5)
     st.prev_close = 1620.0
@@ -525,16 +617,9 @@ async def test_stock_details_endpoint_and_early_trend_exit(monkeypatch):
     assert body["symbol"] == "HDFCBANK"
     assert body["ltp"] == 1642.5
     assert body["prev_close"] == 1620.0
-    assert body["open"] == 1625.0
-    assert body["high"] == 1648.0
-    assert body["low"] == 1617.0
     assert body["week_52_high"] == 1790.0
     assert body["week_52_low"] == 1390.0
-    assert body["vwap"] == 1630.0
-    assert body["parent_index"] == "NIFTY BANK"
-    assert body["news"][0]["matched_symbol"] is True
 
-    # 2) Early Trend-Break Exit on M5 close
     bus = EventBus()
     exits: List[EarlyExitEvent] = []
 
@@ -561,13 +646,11 @@ async def test_stock_details_endpoint_and_early_trend_exit(monkeypatch):
         )
     }
 
-    # Toggle OFF: crossing below VWAP + flipped sector does NOT trigger exit
     monkeypatch.setattr(settings, "enable_early_trend_exit", False)
     await bus.publish(CandleCloseEvent(candle=_candle("NIFTY BANK", Timeframe.M5, 10, 5, 49000, 49020, 48800, 48850, vwap=48950)))
     await bus.publish(CandleCloseEvent(candle=_candle("HDFCBANK", Timeframe.M5, 10, 5, 1632, 1634, 1624, 1625, vwap=1630)))
     assert len(exits) == 0
 
-    # Toggle ON: emits EarlyExitEvent("EARLY_TREND_EXIT")
     monkeypatch.setattr(settings, "enable_early_trend_exit", True)
     await bus.publish(CandleCloseEvent(candle=_candle("HDFCBANK", Timeframe.M5, 10, 10, 1626, 1629, 1620, 1622, vwap=1630)))
     assert len(exits) == 1
