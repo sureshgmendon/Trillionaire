@@ -264,10 +264,11 @@ async def get_closed_trades(engine: TrillionaireEngine = Depends(get_engine)) ->
 async def get_symbol_candles(
     symbol: str,
     timeframe: str = Query("M5", description="Candle timeframe: M1, M3, M5, or M15"),
-    limit: int = Query(150, ge=10, le=300),
+    limit: int = Query(150, ge=10, le=800),
     engine: TrillionaireEngine = Depends(get_engine),
 ) -> List[Dict[str, Any]]:
-    """Returns historical + live intraday candles with VWAP and EMA(200) for chart switching."""
+    """Returns historical + live intraday candles with VWAP, EMA(200), and daily CPR {tc, pivot, bc}."""
+    clean_sym = symbol.strip().upper()
     tf_map = {
         "M1": Timeframe.M1,
         "1M": Timeframe.M1,
@@ -281,13 +282,24 @@ async def get_symbol_candles(
     tf = tf_map.get(timeframe.upper(), Timeframe.M5)
     kite_client = getattr(engine.broker, "kite", None)
     bars = engine.candle_aggregator.get_candles_for_symbol(
-        symbol=symbol.upper(),
+        symbol=clean_sym,
         timeframe=tf,
         limit=limit,
         kite_client=kite_client,
         instrument_sync=engine.instrument_sync,
     )
-    return [b.model_dump(mode="json") for b in bars]
+    cpr = engine.candle_aggregator.get_daily_cpr(
+        symbol=clean_sym,
+        kite_client=kite_client,
+        instrument_sync=engine.instrument_sync,
+    )
+    payload: List[Dict[str, Any]] = []
+    for b in bars:
+        item = b.model_dump(mode="json")
+        if cpr is not None:
+            item["cpr"] = cpr
+        payload.append(item)
+    return payload
 
 
 @router.get("/stream")

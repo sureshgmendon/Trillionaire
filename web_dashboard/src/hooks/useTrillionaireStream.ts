@@ -166,7 +166,7 @@ export function useTrillionaireStream() {
     try {
       const apiBase = getApiBaseUrl();
       const res = await fetch(
-        `${apiBase}/api/v1/candles/${encodeURIComponent(symbol)}?timeframe=${timeframe}&limit=150`
+        `${apiBase}/api/v1/candles/${encodeURIComponent(symbol)}?timeframe=${timeframe}&limit=450`
       );
       if (res.ok) {
         const bars: Candle[] = await res.json();
@@ -281,7 +281,7 @@ export function useTrillionaireStream() {
         setCandles((prev) => {
           const existing = prev[key] || [];
           const updated = [...existing.filter((c) => c.timestamp_ist !== candle.timestamp_ist), candle];
-          return { ...prev, [key]: updated.slice(-200) };
+          return { ...prev, [key]: updated.slice(-450) };
         });
         break;
       }

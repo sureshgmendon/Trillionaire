@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState, useMemo, useCallback } from "react";
 import {
+  AutoscaleInfo,
   createChart,
   ColorType,
   CrosshairMode,
@@ -182,6 +183,9 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
   const [showMacd, setShowMacd] = useState(true);
   const [showVolume, setShowVolume] = useState(true);
 
+  const showCprRef = useRef<boolean>(true);
+  const cprLevelsRef = useRef<{ pivot: number; tc: number; bc: number } | null>(null);
+
   // Sort and deduplicate candles by epoch timestamp for Lightweight Charts
   const chartData: ChartBarPoint[] = useMemo(() => {
     if (candles && candles.length > 0) {
@@ -237,7 +241,23 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
     ];
   }, [candles, tick]);
 
-  const cprLevels = useMemo(() => computeDailyCpr(chartData), [chartData]);
+  const cprLevels = useMemo(() => {
+    for (let i = candles.length - 1; i >= 0; i -= 1) {
+      const srvCpr = candles[i]?.cpr;
+      if (srvCpr && srvCpr.pivot > 0 && srvCpr.tc > 0 && srvCpr.bc > 0) {
+        return {
+          pivot: Math.round(srvCpr.pivot * 100) / 100,
+          tc: Math.round(Math.max(srvCpr.tc, srvCpr.bc) * 100) / 100,
+          bc: Math.round(Math.min(srvCpr.tc, srvCpr.bc) * 100) / 100,
+        };
+      }
+    }
+    return computeDailyCpr(chartData);
+  }, [candles, chartData]);
+
+  showCprRef.current = showCpr;
+  cprLevelsRef.current = cprLevels;
+
   const macdData = useMemo(() => computeMacdSeries(chartData), [chartData]);
 
   // Snap marker epochs to the closest available candle timestamp so markers always render cleanly
@@ -407,6 +427,21 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
       borderVisible: false,
       wickUpColor: "#10B981",
       wickDownColor: "#F43F5E",
+      autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
+        const res = original();
+        if (!res || !res.priceRange) return res;
+        const cpr = cprLevelsRef.current;
+        if (!showCprRef.current || !cpr) return res;
+        const cprVals = [cpr.tc, cpr.pivot, cpr.bc].filter((v) => Number.isFinite(v) && v > 0);
+        if (cprVals.length === 0) return res;
+        return {
+          ...res,
+          priceRange: {
+            minValue: Math.min(res.priceRange.minValue, ...cprVals),
+            maxValue: Math.max(res.priceRange.maxValue, ...cprVals),
+          },
+        };
+      },
     });
 
     const volumeSeries = chart.addHistogramSeries({
@@ -649,7 +684,7 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
     }
   }, [chartData, macdData, showVwap, showEma200, showVolume, showMacd, markers]);
 
-  // Draw / refresh daily CPR (TC, Pivot, BC) horizontal reference lines
+  // Draw / refresh daily CPR (TC, Pivot, BC) horizontal reference lines and auto-frame them
   useEffect(() => {
     const series = candleSeriesRef.current;
     if (!series) return;
@@ -663,26 +698,31 @@ export const InteractiveChartPanel: React.FC<InteractiveChartPanelProps> = ({
     }
     cprLinesRef.current = [];
 
-    if (!showCpr || !cprLevels) return;
-
-    const specs = [
-      { price: cprLevels.tc, color: "#A855F7", title: "CPR TC" },
-      { price: cprLevels.pivot, color: "#818CF8", title: "PIVOT" },
-      { price: cprLevels.bc, color: "#A855F7", title: "CPR BC" },
-    ];
-    for (const s of specs) {
-      if (s.price > 0) {
-        cprLinesRef.current.push(
-          series.createPriceLine({
-            price: s.price,
-            color: s.color,
-            lineWidth: 1,
-            lineStyle: LineStyle.Dotted,
-            axisLabelVisible: true,
-            title: s.title,
-          })
-        );
+    if (showCpr && cprLevels) {
+      const specs = [
+        { price: cprLevels.tc, color: "#A855F7", title: "CPR TC" },
+        { price: cprLevels.pivot, color: "#818CF8", title: "PIVOT" },
+        { price: cprLevels.bc, color: "#A855F7", title: "CPR BC" },
+      ];
+      for (const s of specs) {
+        if (s.price > 0) {
+          cprLinesRef.current.push(
+            series.createPriceLine({
+              price: s.price,
+              color: s.color,
+              lineWidth: 1,
+              lineStyle: LineStyle.Dotted,
+              axisLabelVisible: true,
+              title: s.title,
+            })
+          );
+        }
       }
+    }
+
+    // Force Y-axis autoscale recalculation so autoscaleInfoProvider frames CPR levels immediately
+    if (!userManuallyZoomedRef.current) {
+      chartRef.current?.priceScale("right").applyOptions({ autoScale: true });
     }
   }, [cprLevels, showCpr, symbol]);
 

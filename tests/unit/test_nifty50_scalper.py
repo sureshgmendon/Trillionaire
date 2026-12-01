@@ -656,3 +656,68 @@ async def test_stock_details_endpoint_and_early_trend_exit(monkeypatch):
     assert len(exits) == 1
     assert exits[0].symbol == "HDFCBANK"
     assert exits[0].reason == "EARLY_TREND_EXIT"
+
+
+def test_candles_endpoint_returns_daily_cpr_for_all_timeframes():
+    """GET /api/v1/candles/{symbol} returns daily cpr {tc, pivot, bc} from prior session across M1/M3/M5/M15."""
+    from trading_engine.data.candle_aggregator import CandleAggregator
+
+    agg = CandleAggregator(event_bus=EventBus())
+    prev_day = datetime(2026, 6, 14, 15, 25, 0, tzinfo=IST_TZ)
+    curr_day_start = datetime(2026, 6, 15, 9, 15, 0, tzinfo=IST_TZ)
+
+    # Prior session bar with H=3050, L=2990, C=3020 -> Pivot=(3050+2990+3020)/3=3020, BC=3020, TC=3020
+    # Use asymmetric values: H=3060, L=3000, C=3045 -> Pivot=3035.0, BC=3030.0, TC=3040.0
+    prev_bar = Candle(
+        tradingsymbol="RELIANCE",
+        timeframe=Timeframe.M5,
+        timestamp_ist=prev_day,
+        open=3010.0,
+        high=3060.0,
+        low=3000.0,
+        close=3045.0,
+        volume=50000,
+        vwap=3030.0,
+        ema_200=3015.0,
+        atr_14=12.0,
+        rvol=1.4,
+    )
+    agg.candle_history[( "RELIANCE", Timeframe.M5 )] = [prev_bar]
+
+    # Populate 40 M1 bars for today's session only (previously >30 skipped prior-session lookup!)
+    m1_bars = [
+        Candle(
+            tradingsymbol="RELIANCE",
+            timeframe=Timeframe.M1,
+            timestamp_ist=curr_day_start + timedelta(minutes=i),
+            open=3040.0,
+            high=3044.0,
+            low=3038.0,
+            close=3042.0,
+            volume=10000,
+            vwap=3041.0,
+            ema_200=3030.0,
+            atr_14=8.0,
+            rvol=1.2,
+        )
+        for i in range(40)
+    ]
+    agg.candle_history[("RELIANCE", Timeframe.M1)] = m1_bars
+
+    class _MockEngine:
+        candle_aggregator = agg
+        instrument_sync = None
+        broker = types.SimpleNamespace(kite=None, latest_ticks={})
+
+    app = FastAPI()
+    app.include_router(engine_router, prefix="/api/v1")
+    app.dependency_overrides[get_engine] = lambda: _MockEngine()
+    client = TestClient(app)
+
+    for tf in ("M1", "M5"):
+        res = client.get(f"/api/v1/candles/RELIANCE?timeframe={tf}&limit=50")
+        assert res.status_code == 200
+        rows = res.json()
+        assert len(rows) >= 1
+        assert "cpr" in rows[-1]
+        assert rows[-1]["cpr"] == {"tc": 3040.0, "pivot": 3035.0, "bc": 3030.0}

@@ -53,6 +53,11 @@ export interface Candle {
   ema_200: number;
   atr_14: number;
   rvol: number;
+  cpr?: {
+    tc: number;
+    pivot: number;
+    bc: number;
+  };
 }
 
 export interface StockProfile {

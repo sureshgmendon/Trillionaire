@@ -94,6 +94,8 @@ class CandleAggregator:
         self._latest_closed_candles: Dict[Tuple[str, Timeframe], Candle] = {}
         # (symbol, timeframe) -> rolling list of intraday closed candles
         self.candle_history: Dict[Tuple[str, Timeframe], List[Candle]] = {}
+        # symbol -> previous completed trading session Central Pivot Range {tc, pivot, bc}
+        self._daily_cpr: Dict[str, Dict[str, float]] = {}
 
         # Register EventBus subscribers
         self.bus.subscribe(TickEvent, self.on_tick_event)
@@ -170,9 +172,15 @@ class CandleAggregator:
                 continue
 
             try:
-                df = pl.read_parquet(parquet_file, columns=["close", "high", "low"])
+                try:
+                    df = pl.read_parquet(parquet_file, columns=["timestamp", "open", "high", "low", "close"])
+                except Exception:
+                    df = pl.read_parquet(parquet_file, columns=["close", "high", "low"])
                 if len(df) == 0:
                     continue
+
+                if "timestamp" in df.columns and "open" in df.columns:
+                    self._cache_cpr_from_rows(sym, df.tail(max(bars_count, 900)).to_dicts())
 
                 tail_df = df.tail(bars_count)
                 closes = tail_df["close"].to_numpy()
@@ -335,6 +343,8 @@ class CandleAggregator:
 
             if not bars:
                 continue
+
+            self._cache_cpr_from_rows(sym, bars)
 
             # 3. Compute indicators from bars
             closes = [b["close"] for b in bars]
@@ -645,6 +655,141 @@ class CandleAggregator:
         state = self.get_state(symbol, Timeframe.M1)
         return state.or_high, state.or_low
 
+    @staticmethod
+    def compute_cpr_levels(high: float, low: float, close: float) -> Dict[str, float]:
+        """Computes daily Central Pivot Range (TC, Pivot, BC) from prior day High/Low/Close."""
+        pivot = (float(high) + float(low) + float(close)) / 3.0
+        bc_raw = (float(high) + float(low)) / 2.0
+        tc_raw = 2.0 * pivot - bc_raw
+        return {
+            "tc": round(max(tc_raw, bc_raw), 2),
+            "pivot": round(pivot, 2),
+            "bc": round(min(tc_raw, bc_raw), 2),
+        }
+
+    def _cache_cpr_from_rows(self, symbol: str, rows: List[Dict[str, Any]]) -> Optional[Dict[str, float]]:
+        """Extracts the previous completed IST session High/Low/Close from rows and caches daily CPR."""
+        if not rows:
+            return None
+
+        by_date: Dict[date, List[Tuple[datetime, float, float, float]]] = {}
+        for row in rows:
+            raw_ts = row.get("timestamp") or row.get("date") or row.get("datetime") or row.get("timestamp_ist")
+            if isinstance(raw_ts, str):
+                try:
+                    dt = datetime.fromisoformat(raw_ts)
+                except Exception:
+                    continue
+            elif isinstance(raw_ts, datetime):
+                dt = raw_ts
+            elif isinstance(raw_ts, (int, float)):
+                dt = datetime.fromtimestamp(raw_ts, tz=IST_TZ)
+            else:
+                continue
+
+            dt_ist = dt.replace(tzinfo=IST_TZ) if dt.tzinfo is None else dt.astimezone(IST_TZ)
+            hi = float(row.get("high") or 0.0)
+            lo = float(row.get("low") or 0.0)
+            cl = float(row.get("close") or 0.0)
+            if hi > 0 and lo > 0 and cl > 0:
+                by_date.setdefault(dt_ist.date(), []).append((dt_ist, hi, lo, cl))
+
+        if not by_date:
+            return None
+
+        dates = sorted(by_date.keys())
+        today_ist = datetime.now(IST_TZ).date()
+        prior_to_today = [d for d in dates if d < today_ist]
+
+        if today_ist in by_date and prior_to_today:
+            target_date = prior_to_today[-1]
+        elif prior_to_today and (today_ist - prior_to_today[-1]).days <= 4:
+            # Before market open (no bars yet today), most recent completed trading session is yesterday
+            target_date = prior_to_today[-1]
+        elif len(dates) >= 2:
+            target_date = dates[-2]
+        else:
+            target_date = dates[-1]
+
+        prev_bars = sorted(by_date[target_date], key=lambda item: item[0])
+        prev_high = max(item[1] for item in prev_bars)
+        prev_low = min(item[2] for item in prev_bars)
+        prev_close = prev_bars[-1][3]
+        cpr = self.compute_cpr_levels(prev_high, prev_low, prev_close)
+        self._daily_cpr[symbol] = cpr
+        return cpr
+
+    def get_daily_cpr(
+        self,
+        symbol: str,
+        kite_client: Optional[Any] = None,
+        instrument_sync: Optional[Any] = None,
+    ) -> Optional[Dict[str, float]]:
+        """Returns cached daily CPR {tc, pivot, bc}, resolving from multi-day history/parquet/Kite if needed."""
+        if symbol in self._daily_cpr:
+            return self._daily_cpr[symbol]
+
+        # Check combined multi-timeframe cached candle history first (takes precedence over stale disk parquet)
+        combined_rows: List[Dict[str, Any]] = []
+        for tf in (Timeframe.M5, Timeframe.M15, Timeframe.M3, Timeframe.M1):
+            for b in self.candle_history.get((symbol, tf), []):
+                combined_rows.append(
+                    {
+                        "timestamp": b.timestamp_ist,
+                        "high": b.high,
+                        "low": b.low,
+                        "close": b.close,
+                    }
+                )
+        if combined_rows:
+            combined_dates = {
+                (r["timestamp"].astimezone(IST_TZ).date() if r["timestamp"].tzinfo else r["timestamp"].date())
+                for r in combined_rows
+            }
+            if len(combined_dates) >= 2:
+                cpr = self._cache_cpr_from_rows(symbol, combined_rows)
+                if cpr:
+                    return cpr
+
+        # Check local parquet archive
+        store_path = Path(__file__).resolve().parent.parent.parent / "research_lab" / "data_store"
+        clean_sym = symbol.replace(":", "_").replace(" ", "_")
+        candidates = [
+            store_path / f"{clean_sym}_1m.parquet",
+            store_path / f"{symbol}_1m.parquet",
+            store_path / f"{symbol.replace('-', '_')}_1m.parquet",
+        ]
+        parquet_file = next((f for f in candidates if f.exists()), None)
+        if parquet_file is not None:
+            try:
+                df = pl.read_parquet(parquet_file).tail(1000)
+                cpr = self._cache_cpr_from_rows(symbol, df.to_dicts())
+                if cpr:
+                    return cpr
+            except Exception:
+                pass
+
+        # Fallback to Kite daily historical data if authenticated
+        if kite_client is not None and instrument_sync is not None and hasattr(kite_client, "historical_data"):
+            tok = instrument_sync.get_token(symbol)
+            if tok:
+                try:
+                    now_ist = datetime.now(IST_TZ)
+                    recs = kite_client.historical_data(
+                        instrument_token=tok,
+                        from_date=(now_ist - timedelta(days=10)).date(),
+                        to_date=now_ist.date(),
+                        interval="day",
+                    )
+                    if recs:
+                        cpr = self._cache_cpr_from_rows(symbol, recs)
+                        if cpr:
+                            return cpr
+                except Exception:
+                    pass
+
+        return None
+
     def get_candles_for_symbol(
         self,
         symbol: str,
@@ -655,10 +800,18 @@ class CandleAggregator:
     ) -> List[Candle]:
         """
         Returns sorted intraday candles for `(symbol, timeframe)` combining historical Parquet/API
-        lookback with live aggregated bars for interactive chart timeframe & symbol switching.
+        lookback across both previous and current IST sessions with live aggregated bars.
         """
         live_bars = list(self.candle_history.get((symbol, timeframe), []))
-        if len(live_bars) >= min(limit, 30):
+        live_dates = {
+            (b.timestamp_ist.astimezone(IST_TZ).date() if b.timestamp_ist.tzinfo else b.timestamp_ist.date())
+            for b in live_bars
+        }
+        if len(live_bars) >= limit and len(live_dates) >= 2:
+            self._cache_cpr_from_rows(
+                symbol,
+                [{"timestamp": b.timestamp_ist, "high": b.high, "low": b.low, "close": b.close} for b in live_bars],
+            )
             return live_bars[-limit:]
 
         historical_bars: List[Candle] = []
@@ -674,7 +827,8 @@ class CandleAggregator:
         raw_1m_rows: List[Dict[str, Any]] = []
         if parquet_file is not None:
             try:
-                df = pl.read_parquet(parquet_file).tail(max(limit * timeframe.minutes, 300))
+                # Ensure >= 2 full NSE sessions (at least 900 1m rows) so prior-day H/L/C for CPR is always loaded
+                df = pl.read_parquet(parquet_file).tail(max(limit * timeframe.minutes, 900))
                 raw_1m_rows = df.to_dicts()
             except Exception as e:
                 logger.debug(f"[CANDLES API] Failed reading parquet {parquet_file}: {e}")
@@ -784,6 +938,24 @@ class CandleAggregator:
                     )
                 )
 
+        # Discard stale cached historical bars > 14 days older than live bars so synthetic archives never pollute live charts
+        if historical_bars and live_bars:
+            oldest_live_date = min(
+                (b.timestamp_ist.astimezone(IST_TZ).date() if b.timestamp_ist.tzinfo else b.timestamp_ist.date())
+                for b in live_bars
+            )
+            historical_bars = [
+                hb
+                for hb in historical_bars
+                if abs(
+                    (
+                        oldest_live_date
+                        - (hb.timestamp_ist.astimezone(IST_TZ).date() if hb.timestamp_ist.tzinfo else hb.timestamp_ist.date())
+                    ).days
+                )
+                <= 14
+            ]
+
         # Merge live session bars cleanly over historical bars by timestamp
         merged: Dict[datetime, Candle] = {c.timestamp_ist: c for c in historical_bars}
         for lc in live_bars:
@@ -814,4 +986,13 @@ class CandleAggregator:
             )
 
         ordered = [merged[k] for k in sorted(merged.keys())]
+        ordered_dates = {
+            (b.timestamp_ist.astimezone(IST_TZ).date() if b.timestamp_ist.tzinfo else b.timestamp_ist.date())
+            for b in ordered
+        }
+        if symbol not in self._daily_cpr and len(ordered_dates) >= 2:
+            self._cache_cpr_from_rows(
+                symbol,
+                [{"timestamp": b.timestamp_ist, "high": b.high, "low": b.low, "close": b.close} for b in ordered],
+            )
         return ordered[-limit:]
