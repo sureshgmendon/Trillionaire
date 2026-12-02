@@ -13,8 +13,8 @@ tiers:
     risk_per_trade_pct: 0.5           # 0.5% max capital risk per trade (Rs. 2,500)
     profit_lock_trigger_pct: 1.2      # At +1.2% daily profit, lock in floor
     profit_lock_floor_pct: 0.6        # Floor guaranteed at +0.6% daily profit
-    max_open_positions: 10            # Max concurrent active positions
-    max_mis_leverage: 3.0             # Up to 3.0x intraday MIS gross leverage
+    max_open_positions: 10            # Max concurrent main strategy positions
+    max_mis_leverage: 4.5             # Up to 4.5x intraday MIS gross leverage across 15 slots
 
   TIER_1_MICRO:
     name: "Tier 1 - Micro Live Capital"

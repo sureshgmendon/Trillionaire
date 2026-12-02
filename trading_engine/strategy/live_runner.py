@@ -9,7 +9,7 @@ Emits SignalEvent onto the typed EventBus upon confirmation.
 """
 
 from collections import deque
-from datetime import datetime, time
+from datetime import date, datetime, time
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -77,6 +77,10 @@ class LiveStrategyRunner:
 
         # Opening Range tracking: symbol -> (or_high, or_low)
         self._opening_ranges: Dict[str, Tuple[float, float]] = {}
+        # Previous session closes & per-session opens for MORNING_GAP_FILL
+        self._prev_closes: Dict[str, float] = {}
+        self._session_opens: Dict[Tuple[str, date], float] = {}
+        self._gap_fill_triggered: set[Tuple[str, date]] = set()
         # CPR levels: symbol -> (cpr_bottom, cpr_top)
         self._cpr_levels: Dict[str, Tuple[float, float]] = {}
 
@@ -155,6 +159,11 @@ class LiveStrategyRunner:
         """Seeds the 09:15-09:30 Opening Range high and low."""
         self._opening_ranges[symbol] = (round(or_high, 2), round(or_low, 2))
 
+    def seed_prev_close(self, symbol: str, prev_close: float) -> None:
+        """Seeds previous trading session close price for overnight gap evaluation."""
+        if prev_close > 0:
+            self._prev_closes[symbol] = round(float(prev_close), 2)
+
     def seed_index_ema_20(self, index_symbol: str, ema_20: float) -> None:
         """Seeds or overrides parent sector index EMA(20)."""
         self._index_ema_20[index_symbol] = round(ema_20, 2)
@@ -173,7 +182,14 @@ class LiveStrategyRunner:
         sym = tick.tradingsymbol
         self._latest_ticks[sym] = tick
 
-        tick_time = tick.timestamp_ist.time()
+        tick_ist = (
+            tick.timestamp_ist.astimezone(IST_TZ)
+            if tick.timestamp_ist.tzinfo
+            else tick.timestamp_ist.replace(tzinfo=IST_TZ)
+        )
+        tick_time = tick_ist.time()
+        if tick_time >= time(9, 15):
+            self._session_opens.setdefault((sym, tick_ist.date()), float(tick.ltp))
         # Track 09:15 - 09:30 Opening Range
         if time(9, 15) <= tick_time <= time(9, 30):
             current_or = self._opening_ranges.get(sym)
@@ -431,6 +447,18 @@ class LiveStrategyRunner:
             prev_stock_bar=prev_bar,
         )
 
+        # Fallback to 5th intraday strategy: Morning Gap-Fill (09:30 - 11:00 IST)
+        bar_ist_open = (
+            candle.timestamp_ist.astimezone(IST_TZ)
+            if candle.timestamp_ist.tzinfo
+            else candle.timestamp_ist.replace(tzinfo=IST_TZ)
+        )
+        if bar_ist_open.time() >= time(9, 15):
+            self._session_opens.setdefault((sym, bar_ist_open.date()), float(candle.open))
+
+        if signal is None and getattr(settings, "enable_gap_fill_strategy", True):
+            signal = self._evaluate_morning_gap_fill(candle, profile, or_range)
+
         # Update previous bar cache
         self._prev_candles[sym] = stock_bar
 
@@ -538,11 +566,98 @@ class LiveStrategyRunner:
                 f"@ {signal.entry_price} (SL: {signal.stop_loss}, TP: {signal.target_price}, Conf: {signal.confidence})"
             )
             self.emitted_signals.append(signal)
+            if signal.strategy_name == "MORNING_GAP_FILL":
+                self._gap_fill_triggered.add((sym, bar_ist.date()))
             # Broadcast SignalEvent on EventBus
             await self.bus.publish(SignalEvent(signal=signal))
             return signal
 
         return None
+
+    def _evaluate_morning_gap_fill(
+        self,
+        candle: Candle,
+        profile: StockProfile,
+        or_range: Tuple[float, float],
+    ) -> Optional[Signal]:
+        """Evaluates 5th strategy (MORNING_GAP_FILL) between 09:30 and 11:00 IST on 1.0%-2.5% overnight gaps."""
+        sym = candle.tradingsymbol
+        bar_ist = (
+            candle.timestamp_ist.astimezone(IST_TZ)
+            if candle.timestamp_ist.tzinfo
+            else candle.timestamp_ist.replace(tzinfo=IST_TZ)
+        )
+        bar_t = bar_ist.time()
+        bar_d = bar_ist.date()
+
+        if not (time(9, 30) <= bar_t <= time(11, 0)):
+            return None
+        if (sym, bar_d) in self._gap_fill_triggered:
+            return None
+
+        prev_close = self._prev_closes.get(sym)
+        if not prev_close or prev_close <= 0:
+            return None
+
+        session_open = self._session_opens.get((sym, bar_d), float(candle.open))
+        gap_pct = ((session_open - prev_close) / prev_close) * 100.0
+        if not (1.0 <= abs(gap_pct) <= 2.5):
+            return None
+
+        rvol = float(candle.rvol or 0.0)
+        if rvol < 1.2 or candle.vwap is None or candle.vwap <= 0:
+            return None
+
+        or_high, or_low = or_range
+        atr = float(candle.atr_14) if (candle.atr_14 and candle.atr_14 > 0) else max(round(candle.close * 0.005, 2), 0.5)
+        vwap_val = float(candle.vwap)
+
+        side: Optional[Side] = None
+        stop_loss = 0.0
+        target_price = 0.0
+
+        if gap_pct >= 1.0 and candle.close < or_low and candle.close < vwap_val:
+            # Exhausted gap-up breaking below 09:15-09:30 OR low & VWAP -> SELL fade
+            side = Side.SELL
+            stop_loss = round(max(or_high, candle.close) + 1.0 * atr, 2)
+            atr_target = round(candle.close - 1.8 * atr, 2)
+            target_price = round(prev_close, 2) if prev_close < (candle.close - 0.5 * atr) else atr_target
+            if target_price <= 0 or target_price >= candle.close:
+                target_price = max(0.05, round(candle.close - 1.8 * atr, 2))
+        elif gap_pct <= -1.0 and candle.close > or_high and candle.close > vwap_val:
+            # Oversold gap-down reclaiming 09:15-09:30 OR high & VWAP -> BUY fill
+            side = Side.BUY
+            stop_loss = max(0.05, round(min(or_low, candle.close) - 1.0 * atr, 2))
+            atr_target = round(candle.close + 1.8 * atr, 2)
+            target_price = round(prev_close, 2) if prev_close > (candle.close + 0.5 * atr) else atr_target
+            if target_price <= candle.close:
+                target_price = round(candle.close + 1.8 * atr, 2)
+
+        if side is None:
+            return None
+
+        confidence = round(min(0.92, 0.72 + max(0.0, rvol - 1.2) * 0.08), 2)
+        return Signal(
+            signal_id=str(uuid.uuid4()),
+            tradingsymbol=sym,
+            parent_index=profile.parent_index,
+            side=side,
+            entry_price=round(float(candle.close), 2),
+            stop_loss=stop_loss,
+            target_price=target_price,
+            confidence=confidence,
+            strategy_name="MORNING_GAP_FILL",
+            generated_at_ist=candle.timestamp_ist,
+            metadata={
+                "strategy": "MORNING_GAP_FILL",
+                "gap_pct": round(gap_pct, 2),
+                "prev_close": prev_close,
+                "session_open": round(session_open, 2),
+                "or_high": or_high,
+                "or_low": or_low,
+                "rvol": round(rvol, 2),
+            },
+        )
 
     async def _maybe_trigger_early_trend_exit(self, sym: str, candle: Candle) -> None:
         """Exits an open position early on M5 close when stock crosses VWAP and parent sector flips against it."""

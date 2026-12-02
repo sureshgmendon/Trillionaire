@@ -406,7 +406,7 @@ async def test_single_candle_close_subscription_and_gemini_routing(monkeypatch):
     await bus.publish(CandleCloseEvent(candle=m1_bar))  # Duplicate bar at exact timestamp must not double-count
     assert int(engine.funnel_metrics.get("candles_evaluated", 0)) == before_eval + 1
 
-    # 2) Gemini 2.5-flash -> 2.0-flash fallback routing
+    # 2) Gemini 3.8-flash -> 3.5-flash-lite fallback routing
     monkeypatch.setattr(settings, "gemini_api_key", "AIza_test_key_123")
     called_urls: List[str] = []
 
@@ -431,7 +431,7 @@ async def test_single_candle_close_subscription_and_gemini_routing(monkeypatch):
 
         async def post(self, url, json=None):
             called_urls.append(url)
-            if "gemini-2.5-flash" in url:
+            if "gemini-3.8-flash" in url:
                 return _FakeResp(404, {"error": "not found"})
             return _FakeResp(
                 200,
@@ -443,9 +443,9 @@ async def test_single_candle_close_subscription_and_gemini_routing(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
     res = await call_gemini_async(parts=[{"text": "hi"}])
     assert res["ok"] is True
-    assert res["model"] == "gemini-2.0-flash"
-    assert "gemini-2.5-flash" in called_urls[0]
-    assert "gemini-2.0-flash" in called_urls[1]
+    assert res["model"] == "gemini-3.5-flash-lite"
+    assert "gemini-3.8-flash" in called_urls[0]
+    assert "gemini-3.5-flash-lite" in called_urls[1]
 
 
 def test_portfolio_risk_isolated_scalp_slot_and_sizing():
@@ -721,3 +721,222 @@ def test_candles_endpoint_returns_daily_cpr_for_all_timeframes():
         assert len(rows) >= 1
         assert "cpr" in rows[-1]
         assert rows[-1]["cpr"] == {"tc": 3040.0, "pivot": 3035.0, "bc": 3030.0}
+
+
+def test_15_slots_10_main_plus_5_scalp_with_4_5x_leverage():
+    """TIER_0_PAPER allows 10 main + 5 NIFTY50_SCALP = 15 combined concurrent positions at 4.5x gross leverage."""
+    gatekeeper = PortfolioRiskGatekeeper(trading_mode=TradingMode.PAPER, tier_name="TIER_0_PAPER")
+    assert gatekeeper.allocated_capital == 500000.0
+    assert gatekeeper.max_open_positions == 10
+    assert gatekeeper.max_scalp_positions == 5
+    assert gatekeeper.max_mis_leverage == 4.5
+
+    main_syms = [
+        "TCS", "HDFCBANK", "INFY", "ICICIBANK", "SBIN",
+        "LT", "BHARTIARTL", "AXISBANK", "KOTAKBANK", "BAJFINANCE",
+    ]
+    for sym in main_syms:
+        sig = Signal(
+            signal_id=f"sig-{sym}",
+            tradingsymbol=sym,
+            parent_index="NIFTY 50",
+            side=Side.BUY,
+            entry_price=2000.0,
+            stop_loss=1990.0,
+            target_price=2025.0,
+            confidence=0.85,
+            strategy_name="TREND_MOMENTUM",
+            generated_at_ist=_ist(9, 45),
+        )
+        qty = gatekeeper.calculate_position_size(sig)
+        assert qty > 0
+        assert qty * 2000.0 <= 150000.0 + 1.0  # Scaled per-slot notional cap (22.5L / 15 = 1.5L)
+        gatekeeper.register_position(
+            Position(
+                tradingsymbol=sym,
+                side=Side.BUY,
+                quantity=qty,
+                average_entry_price=2000.0,
+                ltp=2000.0,
+                stop_loss=1990.0,
+                target_price=2025.0,
+                strategy_name="TREND_MOMENTUM",
+                entry_time=_ist(9, 45),
+            )
+        )
+
+    scalp_syms = ["RELIANCE", "ASIANPAINT", "MARUTI", "TITAN", "ULTRACEMCO"]
+    for idx, sym in enumerate(scalp_syms):
+        sig = Signal(
+            signal_id=f"sig-scalp-{idx}",
+            tradingsymbol=sym,
+            parent_index="NIFTY 50",
+            side=Side.BUY,
+            entry_price=2500.0,
+            stop_loss=2475.0,
+            target_price=2545.0,
+            confidence=0.82,
+            strategy_name="NIFTY50_SCALP",
+            generated_at_ist=_ist(10, 5 + idx),
+        )
+        qty = gatekeeper.calculate_position_size(sig)
+        assert qty > 0, f"Scalp slot {idx + 1} ({sym}) should not be blocked by gross leverage"
+        gatekeeper.register_position(
+            Position(
+                tradingsymbol=sym,
+                side=Side.BUY,
+                quantity=qty,
+                average_entry_price=2500.0,
+                ltp=2500.0,
+                stop_loss=2475.0,
+                target_price=2545.0,
+                strategy_name="NIFTY50_SCALP",
+                entry_time=_ist(10, 5 + idx),
+            )
+        )
+
+    assert len(gatekeeper.open_positions) == 15
+
+    # 6th scalp slot must be rejected cleanly
+    sig_scalp_6 = Signal(
+        signal_id="sig-scalp-6",
+        tradingsymbol="SUNPHARMA",
+        parent_index="NIFTY 50",
+        side=Side.BUY,
+        entry_price=1800.0,
+        stop_loss=1782.0,
+        target_price=1830.0,
+        confidence=0.82,
+        strategy_name="NIFTY50_SCALP",
+        generated_at_ist=_ist(10, 30),
+    )
+    assert gatekeeper.calculate_position_size(sig_scalp_6) == 0
+
+
+@pytest.mark.asyncio
+async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
+    """
+    Verifies:
+    - MORNING_GAP_FILL fires on 1.0%-2.5% gaps in 09:30-11:00 IST with OR break + VWAP + RVOL >= 1.2
+    - Respects enable_gap_fill_strategy toggle
+    - ClosedTrade & build_pl_report_workbook include Strategy column aligned with TOTAL row
+    """
+    from shared.enums import ClusterRegime
+    from shared.schemas import ClosedTrade, StockProfile
+    from trading_engine.core.xlsx_reports import PL_HEADERS, _prepare_pl_rows, build_pl_report_workbook
+    from trading_engine.strategy.live_runner import LiveStrategyRunner
+
+    bus = EventBus()
+    prof = StockProfile(
+        tradingsymbol="ICICIBANK",
+        instrument_token=1270529,
+        parent_index="NIFTY BANK",
+        index_token=260105,
+        cluster_regime=ClusterRegime.TREND_MOMENTUM,
+        beta_5y=1.1,
+        adr_pct=1.8,
+        min_rvol_threshold=1.5,
+        atr_multiplier_sl=1.5,
+        atr_multiplier_tp=2.5,
+        oos_sharpe=1.4,
+        oos_profit_factor=1.6,
+        is_active=True,
+    )
+    runner = LiveStrategyRunner(event_bus=bus, profiles={"ICICIBANK": prof})
+    runner.seed_prev_close("ICICIBANK", 1000.0)
+    runner.seed_opening_range("ICICIBANK", or_high=1019.0, or_low=1014.0)
+    runner.seed_index_ema_20("NIFTY BANK", 48000.0)
+    runner.seed_index_ema_20("NIFTY 50", 24000.0)
+    runner._latest_candles[("NIFTY BANK", Timeframe.M5)] = _candle(
+        "NIFTY BANK", Timeframe.M5, 9, 40, 48100.0, 48120.0, 47950.0, 47980.0, vwap=48050.0
+    )
+    runner._latest_candles[("NIFTY 50", Timeframe.M5)] = _candle(
+        "NIFTY 50", Timeframe.M5, 9, 40, 24020.0, 24030.0, 23940.0, 23950.0, vwap=24000.0
+    )
+
+    monkeypatch.setattr(settings, "enable_vision_filter", False)
+    monkeypatch.setattr(settings, "enable_gap_fill_strategy", True)
+
+    # Opening bar establishes +1.6% session open (1016 vs 1000) -> primary TREND_MOMENTUM won't trigger SHORT cleanly if ema_200 is below close,
+    # Wait: set ema_200=1005.0? No, keep ema_200=1008.0 (< close=1012? Wait if close=1012 > ema_200=1008, TREND_MOMENTUM short needs close < ema_200! So TREND_MOMENTUM returns None and MORNING_GAP_FILL fires!)
+    bar_gap_up_fade = Candle(
+        tradingsymbol="ICICIBANK",
+        timeframe=Timeframe.M5,
+        timestamp_ist=_ist(9, 40),
+        open=1016.0,
+        high=1017.0,
+        low=1010.0,
+        close=1011.5,
+        volume=95000,
+        vwap=1015.0,
+        ema_200=1005.0,
+        atr_14=4.0,
+        rvol=1.45,
+    )
+    sig = await runner.on_candle_close(CandleCloseEvent(candle=bar_gap_up_fade))
+    assert sig is not None
+    assert sig.strategy_name == "MORNING_GAP_FILL"
+    assert sig.side == Side.SELL
+    assert sig.target_price == 1000.0
+
+    # Toggle off suppresses MORNING_GAP_FILL on gap-down candidate
+    runner.seed_prev_close("ICICIBANK", 1000.0)
+    runner._gap_fill_triggered.clear()
+    runner._session_opens.pop(("ICICIBANK", bar_gap_up_fade.timestamp_ist.date()), None)
+    monkeypatch.setattr(settings, "enable_gap_fill_strategy", False)
+    runner._latest_candles[("NIFTY 50", Timeframe.M5)] = _candle(
+        "NIFTY 50", Timeframe.M5, 9, 45, 24000.0, 24100.0, 23990.0, 24090.0, vwap=24020.0
+    )
+    bar_gap_down_off = Candle(
+        tradingsymbol="ICICIBANK",
+        timeframe=Timeframe.M5,
+        timestamp_ist=_ist(9, 45),
+        open=982.0,
+        high=992.0,
+        low=981.0,
+        close=991.0,
+        volume=95000,
+        vwap=986.0,
+        ema_200=995.0,
+        atr_14=4.0,
+        rvol=1.5,
+    )
+    runner.seed_opening_range("ICICIBANK", or_high=988.0, or_low=981.0)
+    assert await runner.on_candle_close(CandleCloseEvent(candle=bar_gap_down_off)) is None
+
+    # Toggle ON fires BUY gap-fill
+    monkeypatch.setattr(settings, "enable_gap_fill_strategy", True)
+    runner._session_opens[("ICICIBANK", bar_gap_down_off.timestamp_ist.date())] = 982.0
+    sig_buy = await runner.on_candle_close(CandleCloseEvent(candle=bar_gap_down_off))
+    assert sig_buy is not None
+    assert sig_buy.strategy_name == "MORNING_GAP_FILL"
+    assert sig_buy.side == Side.BUY
+    assert sig_buy.target_price == 1000.0
+
+    # XLSX Strategy column verification
+    assert PL_HEADERS[3] == "Strategy"
+    ct = ClosedTrade(
+        order_id="ord-gf-1",
+        symbol="ICICIBANK",
+        product="MIS",
+        side=Side.BUY,
+        filled_qty=50,
+        entry_price=991.0,
+        sl_price=977.0,
+        target_price=1000.0,
+        actual_exit_price=1000.0,
+        realized_pnl=450.0,
+        pnl_pct=0.91,
+        exit_reason="TARGET_HIT",
+        strategy_name="MORNING_GAP_FILL",
+        entry_time=_ist(9, 45),
+        exit_time=_ist(10, 15),
+    )
+    rows, r_tot, u_tot, n_tot = _prepare_pl_rows([ct], [], {})
+    assert rows[0]["strategy_name"] == "MORNING_GAP_FILL"
+    wb = build_pl_report_workbook(rows, [], r_tot, u_tot, n_tot)
+    ws = wb["PL Report"]
+    assert ws.cell(row=1, column=4).value == "Strategy"
+    assert ws.cell(row=2, column=4).value == "MORNING_GAP_FILL"
+    assert ws.cell(row=ws.max_row, column=12).value == 450.0
+    assert ws.cell(row=ws.max_row, column=14).value == "COMBINED TOTAL P&L"

@@ -117,6 +117,7 @@ export interface Order {
   sl_price?: number;
   target_price?: number;
   is_exit?: boolean;
+  strategy_name?: string | null;
   parent_order_id?: string;
   trade_group_id?: string;
   client_order_tag?: string;
@@ -140,6 +141,7 @@ export interface Position {
   profit_locked_at_tp?: boolean;
   entry_time?: string;
   entry_order_id?: string;
+  strategy_name?: string | null;
   sl_order_id?: string;
   tp_order_id?: string;
 }
@@ -157,6 +159,7 @@ export interface ClosedTrade {
   realized_pnl: number;
   pnl_pct: number;
   exit_reason: string;
+  strategy_name?: string | null;
   is_partial?: boolean;
   entry_time: string;
   exit_time: string;
@@ -290,6 +293,7 @@ export interface RuntimeSettings {
   enable_trend_strategy?: boolean;
   enable_mean_reversion_strategy?: boolean;
   enable_rvol_breakout_strategy?: boolean;
+  enable_gap_fill_strategy?: boolean;
   enable_profit_trade_manager?: boolean;
   enable_partial_booking?: boolean;
   enable_lunch_volume_filter?: boolean;
@@ -319,6 +323,7 @@ export interface UpdateSettingsPayload {
   enable_trend_strategy?: boolean;
   enable_mean_reversion_strategy?: boolean;
   enable_rvol_breakout_strategy?: boolean;
+  enable_gap_fill_strategy?: boolean;
   enable_profit_trade_manager?: boolean;
   enable_partial_booking?: boolean;
   enable_lunch_volume_filter?: boolean;

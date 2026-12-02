@@ -229,6 +229,7 @@ class ClosedTrade(StrictBaseModel):
     realized_pnl: float = Field(..., description="Net realized PnL in INR")
     pnl_pct: float = Field(..., description="Return percentage")
     exit_reason: str = Field(..., description="TARGET_HIT, SL_HIT, FLATTEN_ALL, MANUAL_EXIT, or EOD_SQUARE_OFF")
+    strategy_name: Optional[str] = Field(default=None, description="Originating strategy identifier (e.g., NIFTY50_SCALP)")
     is_partial: bool = Field(default=False, description="True if closed record represents a 50% partial profit booking leg")
     entry_time: datetime = Field(..., description="Entry execution timestamp in IST")
     exit_time: datetime = Field(..., description="Exit execution timestamp in IST")

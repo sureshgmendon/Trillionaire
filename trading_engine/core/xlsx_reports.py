@@ -43,6 +43,7 @@ PL_HEADERS = [
     "Date",
     "Product",
     "Instrument",
+    "Strategy",
     "Side",
     "Qty",
     "Avg Price",
@@ -269,6 +270,7 @@ def _prepare_pl_rows(
             "date": d_str,
             "product": "MIS",
             "instrument": sym,
+            "strategy_name": str(p.get("strategy_name") or ""),
             "side": side_str,
             "qty": -qty if is_short else qty,
             "avg_price": round(avg_p, 2),
@@ -292,6 +294,7 @@ def _prepare_pl_rows(
             "date": d_str,
             "product": str(ct.get("product") or "MIS"),
             "instrument": str(ct.get("symbol") or ct.get("instrument") or ""),
+            "strategy_name": str(ct.get("strategy_name") or ""),
             "side": str(ct.get("side") or ""),
             "qty": int(ct.get("filled_qty") or 0),
             "avg_price": round(float(ct.get("entry_price") or 0.0), 2),
@@ -333,6 +336,7 @@ def build_pl_report_workbook(
             r.get("date", ""),
             r.get("product", "MIS"),
             r.get("instrument", ""),
+            r.get("strategy_name", ""),
             r.get("side", ""),
             r.get("qty", 0),
             r.get("avg_price", 0.0),
@@ -350,6 +354,7 @@ def build_pl_report_workbook(
         "TOTAL",
         "",
         f"Realized: {realized_total:+.2f} | Unrealized: {unrealized_total:+.2f}",
+        "",
         "",
         "",
         "",
@@ -535,25 +540,47 @@ def _read_archived_pl_and_orders(file_path: Path) -> Tuple[List[Dict[str, Any]],
         if "PL Report" in wb.sheetnames:
             ws_pl = wb["PL Report"]
             rows_iter = ws_pl.iter_rows(values_only=True)
-            next(rows_iter, None)
+            header_vals = list(next(rows_iter, None) or [])
+            has_strategy_col = len(header_vals) >= 14 or any(
+                str(h or "").strip().lower() == "strategy" for h in header_vals
+            )
             for vals in rows_iter:
                 if not any(vals) or str(vals[0] or "").upper() == "TOTAL":
                     continue
-                pl_rows.append({
-                    "date": str(vals[0] or ""),
-                    "product": str(vals[1] or "MIS"),
-                    "instrument": str(vals[2] or ""),
-                    "side": str(vals[3] or ""),
-                    "qty": int(vals[4] or 0),
-                    "avg_price": float(vals[5] or 0.0),
-                    "ltp": float(vals[6] or 0.0),
-                    "sl_price": float(vals[7] or 0.0),
-                    "target_price": float(vals[8] or 0.0),
-                    "exit_price": vals[9] if vals[9] is not None else "",
-                    "pnl": float(vals[10] or 0.0),
-                    "chg_pct": float(vals[11] or 0.0),
-                    "status": str(vals[12] or ""),
-                })
+                if has_strategy_col:
+                    pl_rows.append({
+                        "date": str(vals[0] or ""),
+                        "product": str(vals[1] or "MIS"),
+                        "instrument": str(vals[2] or ""),
+                        "strategy_name": str(vals[3] or ""),
+                        "side": str(vals[4] or ""),
+                        "qty": int(vals[5] or 0),
+                        "avg_price": float(vals[6] or 0.0),
+                        "ltp": float(vals[7] or 0.0),
+                        "sl_price": float(vals[8] or 0.0),
+                        "target_price": float(vals[9] or 0.0),
+                        "exit_price": vals[10] if vals[10] is not None else "",
+                        "pnl": float(vals[11] or 0.0),
+                        "chg_pct": float(vals[12] or 0.0),
+                        "status": str(vals[13] or ""),
+                    })
+                else:
+                    pl_rows.append({
+                        "date": str(vals[0] or ""),
+                        "product": str(vals[1] or "MIS"),
+                        "instrument": str(vals[2] or ""),
+                        "strategy_name": "",
+                        "side": str(vals[3] or ""),
+                        "qty": int(vals[4] or 0),
+                        "avg_price": float(vals[5] or 0.0),
+                        "ltp": float(vals[6] or 0.0),
+                        "sl_price": float(vals[7] or 0.0),
+                        "target_price": float(vals[8] or 0.0),
+                        "exit_price": vals[9] if vals[9] is not None else "",
+                        "pnl": float(vals[10] or 0.0),
+                        "chg_pct": float(vals[11] or 0.0),
+                        "status": str(vals[12] or ""),
+                    })
         if "Executed Orders" in wb.sheetnames:
             ws_ord = wb["Executed Orders"]
             rows_iter = ws_ord.iter_rows(values_only=True)

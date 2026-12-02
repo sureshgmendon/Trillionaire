@@ -96,6 +96,22 @@ class Settings(BaseSettings):
         default=True,
         description="Enable HIGH_RVOL_BREAKOUT (Relative Volume Institutional Breakout) strategy",
     )
+    enable_gap_fill_strategy: bool = Field(
+        default=True,
+        description="Enable MORNING_GAP_FILL overnight gap reversal strategy (09:30-11:00 IST)",
+    )
+    max_positions: int = Field(
+        default=10,
+        description="Max concurrent open positions dedicated to main M5 strategies",
+    )
+    max_scalp_positions: int = Field(
+        default=5,
+        description="Dedicated concurrent open slots for isolated NIFTY50_SCALP strategy",
+    )
+    max_gross_leverage: float = Field(
+        default=4.5,
+        description="Maximum gross MIS leverage across active positions",
+    )
     enable_profit_trade_manager: bool = Field(
         default=True,
         description="Enable Profit-Only Active Trade Manager on M5 candle closes",

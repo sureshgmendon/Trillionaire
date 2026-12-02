@@ -40,7 +40,7 @@ class PortfolioRiskGatekeeper:
         profit_lock_floor_pct: Optional[float] = None,
         max_open_positions: Optional[int] = None,
         max_mis_leverage: Optional[float] = None,
-        max_scalp_positions: int = 1,
+        max_scalp_positions: Optional[int] = None,
         scalp_risk_pct: float = 0.002,
         flatten_handler: Optional[FlattenCallback] = None,
         enable_profit_lock: Optional[bool] = None,
@@ -77,12 +77,17 @@ class PortfolioRiskGatekeeper:
             else float(tier_config.get("profit_lock_floor_pct", 0.6))
         )
         self.max_open_positions: int = (
-            max_open_positions if max_open_positions is not None else int(tier_config.get("max_open_positions", 10))
+            max_open_positions
+            if max_open_positions is not None
+            else int(tier_config.get("max_open_positions", getattr(settings, "max_positions", 10)))
         )
+        default_lev = float(getattr(settings, "max_gross_leverage", 4.5)) if self.tier_name == "TIER_0_PAPER" else 3.0
         self.max_mis_leverage: float = (
-            max_mis_leverage if max_mis_leverage is not None else float(tier_config.get("max_mis_leverage", 3.0))
+            max_mis_leverage if max_mis_leverage is not None else float(tier_config.get("max_mis_leverage", default_lev))
         )
-        self.max_scalp_positions: int = max_scalp_positions
+        self.max_scalp_positions: int = (
+            max_scalp_positions if max_scalp_positions is not None else int(getattr(settings, "max_scalp_positions", 5))
+        )
         self.scalp_risk_pct: float = scalp_risk_pct
 
         # Active portfolio state
@@ -124,7 +129,7 @@ class PortfolioRiskGatekeeper:
                 "profit_lock_trigger_pct": 1.2,
                 "profit_lock_floor_pct": 0.6,
                 "max_open_positions": 10,
-                "max_mis_leverage": 3.0,
+                "max_mis_leverage": 4.5,
             }
 
     def set_capital_tier(self, tier_name: str) -> Dict[str, Any]:
@@ -137,7 +142,7 @@ class PortfolioRiskGatekeeper:
         self.profit_lock_trigger_pct = float(tier_config.get("profit_lock_trigger_pct", 1.2))
         self.profit_lock_floor_pct = float(tier_config.get("profit_lock_floor_pct", 0.6))
         self.max_open_positions = int(tier_config.get("max_open_positions", 10))
-        self.max_mis_leverage = float(tier_config.get("max_mis_leverage", 3.0))
+        self.max_mis_leverage = float(tier_config.get("max_mis_leverage", 4.5 if tier_name == "TIER_0_PAPER" else 3.0))
         logger.info(
             f"[RISK TIER UPDATED] Switched to {tier_name}: Capital=Rs.{self.allocated_capital:,.2f}, "
             f"Risk/Trade={self.risk_per_trade_pct}%, MaxPositions={self.max_open_positions}"
@@ -314,11 +319,20 @@ class PortfolioRiskGatekeeper:
             )
             return 0
 
-        # 5. Sizing by Maximum Gross MIS Leverage (isolated by bucket so main M5 slots cannot starve scalp slot)
-        bucket_positions = scalp_positions if is_scalp else main_positions
-        current_exposure = sum(pos.quantity * pos.ltp for pos in bucket_positions.values())
+        # 5. Sizing by Maximum Gross MIS Leverage & Per-Slot Notional Cap across 15 slots (10 Main + 5 Scalp)
         max_allowed_exposure = self.allocated_capital * self.max_mis_leverage
-        available_exposure = max(0.0, max_allowed_exposure - current_exposure)
+        total_slot_capacity = max(1, self.max_open_positions + self.max_scalp_positions)
+
+        if self.max_open_positions >= 5:
+            # Combined 15-slot portfolio budget: each slot is capped evenly so slots 11-15 always retain capacity
+            current_exposure = sum(pos.quantity * pos.ltp for pos in self.open_positions.values())
+            available_exposure = max(0.0, max_allowed_exposure - current_exposure)
+            per_slot_notional_cap = max_allowed_exposure / total_slot_capacity
+            available_exposure = min(available_exposure, per_slot_notional_cap)
+        else:
+            bucket_positions = scalp_positions if is_scalp else main_positions
+            current_exposure = sum(pos.quantity * pos.ltp for pos in bucket_positions.values())
+            available_exposure = max(0.0, max_allowed_exposure - current_exposure)
 
         if available_exposure <= 0.0:
             logger.warning(

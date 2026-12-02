@@ -69,6 +69,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
   const [enableTrendStrategy, setEnableTrendStrategy] = useState(true);
   const [enableMeanReversionStrategy, setEnableMeanReversionStrategy] = useState(true);
   const [enableRvolBreakoutStrategy, setEnableRvolBreakoutStrategy] = useState(true);
+  const [enableGapFillStrategy, setEnableGapFillStrategy] = useState(true);
   const [enableProfitTradeManager, setEnableProfitTradeManager] = useState(true);
   const [enablePartialBooking, setEnablePartialBooking] = useState(true);
   const [enableLunchVolumeFilter, setEnableLunchVolumeFilter] = useState(true);
@@ -111,6 +112,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           setEnableTrendStrategy(data.enable_trend_strategy ?? true);
           setEnableMeanReversionStrategy(data.enable_mean_reversion_strategy ?? true);
           setEnableRvolBreakoutStrategy(data.enable_rvol_breakout_strategy ?? true);
+          setEnableGapFillStrategy(data.enable_gap_fill_strategy ?? true);
           setEnableProfitTradeManager(data.enable_profit_trade_manager ?? true);
           setEnablePartialBooking(data.enable_partial_booking ?? true);
           setEnableLunchVolumeFilter(data.enable_lunch_volume_filter ?? true);
@@ -149,6 +151,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
       enable_trend_strategy: enableTrendStrategy,
       enable_mean_reversion_strategy: enableMeanReversionStrategy,
       enable_rvol_breakout_strategy: enableRvolBreakoutStrategy,
+      enable_gap_fill_strategy: enableGapFillStrategy,
       enable_profit_trade_manager: enableProfitTradeManager,
       enable_partial_booking: enablePartialBooking,
       enable_lunch_volume_filter: enableLunchVolumeFilter,
@@ -341,7 +344,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                     </label>
                     <div className="grid grid-cols-2 gap-3">
                       {[
-                        { id: "TIER_0_PAPER", name: "TIER 0 (PAPER)", cap: "₹1,00,000 Virtual", pos: "Max 3 Pos" },
+                        { id: "TIER_0_PAPER", name: "TIER 0 (PAPER)", cap: "₹5,00,000 Virtual", pos: "10 Main + 5 Quick Scalp (15 Max Positions)" },
                         { id: "TIER_1_MICRO", name: "TIER 1 (MICRO)", cap: "₹1,00,000 Live", pos: "Max 2 Pos" },
                         { id: "TIER_2_GROWTH", name: "TIER 2 (GROWTH)", cap: "₹5,00,000 Live", pos: "Max 3 Pos" },
                         { id: "TIER_3_SCALE", name: "TIER 3 (SCALE)", cap: "₹10,00,000 Live", pos: "Max 4 Pos" },
@@ -457,6 +460,13 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                           setter: setEnableRvolBreakoutStrategy,
                         },
                         {
+                          key: "enable_gap_fill_strategy",
+                          label: "Morning Gap-Fill Strategy (09:30–11:00 IST)",
+                          desc: "Fades 1.0%–2.5% exhausted overnight gaps back toward previous session close after OR break & VWAP confirmation.",
+                          val: enableGapFillStrategy,
+                          setter: setEnableGapFillStrategy,
+                        },
+                        {
                           key: "enable_profit_trade_manager",
                           label: "Profit-Only Active Trade Manager",
                           desc: "On winning positions only: steps SL halfway at 50% to TP and extends TP +1R when near target with RVOL >= 1.5.",
@@ -487,7 +497,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                         {
                           key: "enable_nifty50_scalp",
                           label: "Parallel NIFTY 50 Quick Scalp (M1 VWAP Pullback)",
-                          desc: "Runs 1 isolated parallel slot (0.20% risk) on liquid NIFTY 50 stocks >= ₹1,500 targeting +0.28% (~₹7) VWAP pullbacks.",
+                          desc: "Runs up to 5 isolated parallel slots (0.20% risk each) on liquid NIFTY 50 stocks >= ₹1,500 targeting +0.28% VWAP pullbacks.",
                           val: enableNifty50Scalp,
                           setter: setEnableNifty50Scalp,
                         },

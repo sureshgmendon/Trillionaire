@@ -812,6 +812,11 @@ class OrderManager:
                     exit_ts = datetime.now(IST_TZ)
                     entry_ts = pos.entry_time or self._entry_times.get(sym) or order.created_at_ist or exit_ts
 
+                    resolved_strategy = (
+                        pos.strategy_name
+                        or order.strategy_name
+                        or self._entry_strategies.get(sym)
+                    )
                     # Capture IMMUTABLE snapshot BEFORE modifying/deleting open position (preserving original initial_sl_price)
                     original_sl = pos.initial_sl_price or self._initial_sl.get(sym) or pos.stop_loss
                     closed_record = ClosedTrade(
@@ -827,6 +832,7 @@ class OrderManager:
                         realized_pnl=round(realized_pnl, 2),
                         pnl_pct=pnl_pct,
                         exit_reason=norm_exit_reason,
+                        strategy_name=resolved_strategy,
                         is_partial=is_partial_leg,
                         entry_time=entry_ts,
                         exit_time=exit_ts,

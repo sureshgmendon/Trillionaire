@@ -883,8 +883,10 @@ class TrillionaireEngine:
             kite_client=kite_client,
             instrument_sync=self.instrument_sync,
         )
-        # Seed parent index EMA(20) and baseline M5 candle into strategy runner
+        # Seed parent index EMA(20) and previous session closes into strategy runner
         for sym, metrics in warmed.items():
+            if metrics.get("prev_close") and hasattr(self.strategy_runner, "seed_prev_close"):
+                self.strategy_runner.seed_prev_close(sym, float(metrics["prev_close"]))
             if "NIFTY" in sym:
                 self.strategy_runner.seed_index_ema_20(sym, metrics.get("ema_20", 0.0))
                 if "prev_close" in metrics:

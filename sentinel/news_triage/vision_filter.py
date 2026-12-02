@@ -204,7 +204,7 @@ class VisionTrapFilter:
             res = await asyncio.wait_for(
                 call_gemini_async(
                     parts=parts,
-                    model_candidates=("gemini-2.5-flash", "gemini-2.0-flash"),
+                    model_candidates=("gemini-3.8-flash", "gemini-3.5-flash-lite"),
                     timeout_sec=effective_timeout,
                     api_key=key,
                 ),
@@ -228,7 +228,7 @@ class VisionTrapFilter:
                 "confidence": 0.5,
                 "reason": f"Fail-open: {res.get('error', 'Vision response unavailable')}",
                 "fail_open": True,
-                "model": "gemini-2.5-flash",
+                "model": "gemini-3.8-flash",
             }
         except asyncio.TimeoutError:
             logger.warning(
@@ -239,7 +239,7 @@ class VisionTrapFilter:
                 "confidence": 0.5,
                 "reason": f"Fail-open: Gemini Vision timed out (>{effective_timeout:.1f}s)",
                 "fail_open": True,
-                "model": "gemini-2.5-flash",
+                "model": "gemini-3.8-flash",
             }
         except Exception as exc:
             logger.warning(f"[VISION FILTER] Error on {signal.tradingsymbol} ({exc}) — failing open")
@@ -248,5 +248,5 @@ class VisionTrapFilter:
                 "confidence": 0.5,
                 "reason": f"Fail-open: {exc}",
                 "fail_open": True,
-                "model": "gemini-2.5-flash",
+                "model": "gemini-3.8-flash",
             }

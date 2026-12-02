@@ -434,7 +434,7 @@ async def test_lunch_volume_filter_and_strategy_toggles(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_gemini_3_8_flash_model_endpoints(monkeypatch):
-    """Verifies Gemini REST client and News Classifier prioritize gemini-2.5-flash -> gemini-2.0-flash."""
+    """Verifies Gemini REST client and News Classifier prioritize gemini-3.8-flash -> gemini-3.5-flash-lite."""
     called_urls = []
 
     class _FakeResp:
@@ -475,5 +475,5 @@ async def test_gemini_3_8_flash_model_endpoints(monkeypatch):
         await classifier._classify_via_gemini([NewsItem(headline="RELIANCE Q4 results beat", summary="Strong GRM", source="NSE", published_at="08:00")])
 
     assert len(called_urls) == 1
-    assert "gemini-2.5-flash" in called_urls[0]
+    assert "gemini-3.8-flash" in called_urls[0]
     assert "gemini-1.5-flash" not in called_urls[0]

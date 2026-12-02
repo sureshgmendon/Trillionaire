@@ -52,6 +52,7 @@ interface ReportRow {
   key: string;
   product: string;
   instrument: string;
+  strategyName?: string | null;
   side: string;
   qty: number;
   avg: number;
@@ -63,6 +64,26 @@ interface ReportRow {
   targetPrice?: number;
   exitReason?: string;
   sortTimeMs: number;
+}
+
+function getStrategyBadge(strategyName?: string | null): { label: string; cls: string } | null {
+  if (!strategyName) return null;
+  const norm = strategyName.trim().toUpperCase();
+  if (!norm) return null;
+  switch (norm) {
+    case "TREND_MOMENTUM":
+      return { label: "TREND", cls: "bg-sky-500/20 text-sky-300 border-sky-500/40" };
+    case "MEAN_REVERSION":
+      return { label: "MEAN-REV", cls: "bg-violet-500/20 text-violet-300 border-violet-500/40" };
+    case "HIGH_RVOL_BREAKOUT":
+      return { label: "RVOL-BRK", cls: "bg-amber-500/20 text-amber-300 border-amber-500/40" };
+    case "MORNING_GAP_FILL":
+      return { label: "GAP-FILL", cls: "bg-teal-500/20 text-teal-300 border-teal-500/40" };
+    case "NIFTY50_SCALP":
+      return { label: "QUICK SCALP", cls: "bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/40" };
+    default:
+      return { label: norm.replace(/_/g, "-"), cls: "bg-slate-700/60 text-slate-200 border-slate-600/60" };
+  }
 }
 
 function formatIstTime(iso?: string): string {
@@ -312,6 +333,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
         key: `open-${metrics.sym}`,
         product: "MIS",
         instrument: metrics.sym,
+        strategyName: pos.strategy_name,
         side: pos.side,
         qty: metrics.netQty,
         avg: metrics.avgPrice,
@@ -338,6 +360,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
         key: `closed-${ct.order_id}-${ct.exit_time}`,
         product: ct.product || "MIS",
         instrument: ct.symbol,
+        strategyName: ct.strategy_name,
         side: ct.side,
         qty: signedQty,
         avg: Math.round(ct.entry_price * 100) / 100,
@@ -362,6 +385,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
       (item) =>
         item.instrument.toLowerCase().includes(q) ||
         item.product.toLowerCase().includes(q) ||
+        (item.strategyName && item.strategyName.toLowerCase().includes(q)) ||
         (item.exitReason && item.exitReason.toLowerCase().includes(q))
     );
   }, [reportItems, reportSearch]);
@@ -961,6 +985,17 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                             <td className="py-1.5 px-2 whitespace-nowrap">
                               <div className="flex items-center space-x-1.5">
                                 <span className="font-bold text-white">{item.instrument}</span>
+                                {(() => {
+                                  const badge = getStrategyBadge(item.strategyName);
+                                  if (!badge) return null;
+                                  return (
+                                    <span
+                                      className={`px-1.5 py-0.2 rounded text-[9px] font-bold tracking-tight border ${badge.cls}`}
+                                    >
+                                      {badge.label}
+                                    </span>
+                                  );
+                                })()}
                                 {item.isOpen && item.slPrice !== undefined && item.targetPrice !== undefined && (
                                   <span
                                     title={`SL ₹${item.slPrice.toFixed(2)} | Target ₹${item.targetPrice.toFixed(2)}`}
@@ -1073,74 +1108,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                           {/* 1. Currently Running (Open) Positions */}
                           {openReportItems.map(renderReportRow)}
 
-                          {/* 2. Running Total Summary Row + Realized / Unrealized Breakdown */}
-                          <tr className="border-t-2 border-cockpit-border bg-cockpit-surface/95 font-bold">
-                            <td colSpan={5} className="py-2 px-2">
-                              <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2 py-0.5 rounded bg-cockpit-card border border-cockpit-border text-[10px] font-mono font-medium text-cockpit-muted">
-                                <span>
-                                  Realized:{" "}
-                                  <span
-                                    className={`tabular-nums font-semibold ${
-                                      totalReportRealized >= 0 ? "text-emerald-400" : "text-rose-400"
-                                    }`}
-                                  >
-                                    {totalReportRealized >= 0 ? "+" : "-"}₹
-                                    {Math.abs(totalReportRealized).toLocaleString("en-IN", {
-                                      minimumFractionDigits: 2,
-                                      maximumFractionDigits: 2,
-                                    })}
-                                  </span>
-                                </span>
-                                <span className="opacity-40">|</span>
-                                <span>
-                                  Unrealized:{" "}
-                                  <span
-                                    className={`tabular-nums font-semibold ${
-                                      totalReportUnrealized >= 0 ? "text-emerald-400" : "text-rose-400"
-                                    }`}
-                                  >
-                                    {totalReportUnrealized >= 0 ? "+" : "-"}₹
-                                    {Math.abs(totalReportUnrealized).toLocaleString("en-IN", {
-                                      minimumFractionDigits: 2,
-                                      maximumFractionDigits: 2,
-                                    })}
-                                  </span>
-                                </span>
-                                <span className="opacity-40">|</span>
-                                <span>
-                                  Net MTM:{" "}
-                                  <span
-                                    className={`tabular-nums font-semibold ${
-                                      totalReportPnl >= 0 ? "text-emerald-400" : "text-rose-400"
-                                    }`}
-                                  >
-                                    {totalReportPnl >= 0 ? "+" : "-"}₹
-                                    {Math.abs(totalReportPnl).toLocaleString("en-IN", {
-                                      minimumFractionDigits: 2,
-                                      maximumFractionDigits: 2,
-                                    })}
-                                  </span>
-                                </span>
-                              </div>
-                            </td>
-                            <td className="py-2 px-2 text-right text-white uppercase text-xs font-bold tracking-wider">
-                              Total
-                            </td>
-                            <td
-                              className={`py-2 px-2 text-right text-sm font-mono tabular-nums font-bold ${
-                                totalReportUnrealized >= 0 ? "text-emerald-400" : "text-rose-400"
-                              }`}
-                            >
-                              {totalReportUnrealized >= 0 ? "+" : "-"}₹
-                              {Math.abs(totalReportUnrealized).toLocaleString("en-IN", {
-                                minimumFractionDigits: 2,
-                                maximumFractionDigits: 2,
-                              })}
-                            </td>
-                            <td />
-                          </tr>
-
-                          {/* 3. Thick Horizontal Separator Bar Between Running & Completed Trades */}
+                          {/* 2. Thick Horizontal Separator Bar Between Running & Completed Trades */}
                           <tr aria-hidden="true">
                             <td colSpan={8} className="p-0 border-t-4 border-slate-700/90 bg-slate-950/90">
                               <div className="px-3 py-1 flex items-center justify-between text-[10px] uppercase tracking-wider font-semibold text-slate-400">
@@ -1149,12 +1117,79 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                             </td>
                           </tr>
 
-                          {/* 4. Completed (Closed) Trades */}
+                          {/* 3. Completed (Closed) Trades */}
                           {closedReportItems.map(renderReportRow)}
                         </>
                       );
                     })()}
                   </tbody>
+                  <tfoot className="sticky bottom-0 z-10 bg-cockpit-surface border-t-2 border-cockpit-border shadow-[0_-2px_10px_rgba(0,0,0,0.45)]">
+                    <tr className="font-bold">
+                      <td colSpan={5} className="py-2 px-2">
+                        <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2 py-0.5 rounded bg-cockpit-card border border-cockpit-border text-[10px] font-mono font-medium text-cockpit-muted">
+                          <span>
+                            Realized:{" "}
+                            <span
+                              className={`tabular-nums font-semibold ${
+                                totalReportRealized >= 0 ? "text-emerald-400" : "text-rose-400"
+                              }`}
+                            >
+                              {totalReportRealized >= 0 ? "+" : "-"}₹
+                              {Math.abs(totalReportRealized).toLocaleString("en-IN", {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </span>
+                          </span>
+                          <span className="opacity-40">|</span>
+                          <span>
+                            Unrealized:{" "}
+                            <span
+                              className={`tabular-nums font-semibold ${
+                                totalReportUnrealized >= 0 ? "text-emerald-400" : "text-rose-400"
+                              }`}
+                            >
+                              {totalReportUnrealized >= 0 ? "+" : "-"}₹
+                              {Math.abs(totalReportUnrealized).toLocaleString("en-IN", {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </span>
+                          </span>
+                          <span className="opacity-40">|</span>
+                          <span>
+                            Net MTM:{" "}
+                            <span
+                              className={`tabular-nums font-semibold ${
+                                totalReportPnl >= 0 ? "text-emerald-400" : "text-rose-400"
+                              }`}
+                            >
+                              {totalReportPnl >= 0 ? "+" : "-"}₹
+                              {Math.abs(totalReportPnl).toLocaleString("en-IN", {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </span>
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-2 px-2 text-right text-white uppercase text-xs font-bold tracking-wider">
+                        Total
+                      </td>
+                      <td
+                        className={`py-2 px-2 text-right text-sm font-mono tabular-nums font-bold ${
+                          totalReportPnl >= 0 ? "text-emerald-400" : "text-rose-400"
+                        }`}
+                      >
+                        {totalReportPnl >= 0 ? "+" : "-"}₹
+                        {Math.abs(totalReportPnl).toLocaleString("en-IN", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}
+                      </td>
+                      <td />
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
 

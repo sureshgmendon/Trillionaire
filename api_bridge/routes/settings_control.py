@@ -102,6 +102,7 @@ class UpdateSettingsRequest(BaseModel):
     enable_trend_strategy: Optional[bool] = Field(default=None, description="Enable TREND_MOMENTUM strategy")
     enable_mean_reversion_strategy: Optional[bool] = Field(default=None, description="Enable MEAN_REVERSION strategy")
     enable_rvol_breakout_strategy: Optional[bool] = Field(default=None, description="Enable HIGH_RVOL_BREAKOUT strategy")
+    enable_gap_fill_strategy: Optional[bool] = Field(default=None, description="Enable MORNING_GAP_FILL strategy")
     enable_profit_trade_manager: Optional[bool] = Field(default=None, description="Enable Profit-Only Active Trade Manager")
     enable_partial_booking: Optional[bool] = Field(default=None, description="Enable 50% Partial Profit Booking at +1R")
     enable_lunch_volume_filter: Optional[bool] = Field(default=None, description="Require RVOL >= 2.0 between 11:45 and 13:15 IST")
@@ -164,6 +165,7 @@ async def get_runtime_settings(engine: TrillionaireEngine = Depends(get_engine))
         "enable_trend_strategy": bool(getattr(settings, "enable_trend_strategy", True)),
         "enable_mean_reversion_strategy": bool(getattr(settings, "enable_mean_reversion_strategy", True)),
         "enable_rvol_breakout_strategy": bool(getattr(settings, "enable_rvol_breakout_strategy", True)),
+        "enable_gap_fill_strategy": bool(getattr(settings, "enable_gap_fill_strategy", True)),
         "enable_profit_trade_manager": bool(getattr(settings, "enable_profit_trade_manager", True)),
         "enable_partial_booking": bool(getattr(settings, "enable_partial_booking", True)),
         "enable_lunch_volume_filter": bool(getattr(settings, "enable_lunch_volume_filter", True)),
