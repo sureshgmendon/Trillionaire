@@ -317,12 +317,14 @@ async def test_scalper_0918_start_mtf_macd_2bar_no_flat_ema_cpr_block(monkeypatc
     sell_sig = emitted[0]
     assert sell_sig.tradingsymbol == "TCS"
     assert sell_sig.side == Side.SELL
-    # Wide rupee safety seatbelt stop-loss (> 0.8% / 3x ATR)
-    assert sell_sig.stop_loss - sell_sig.entry_price >= round(sell_sig.entry_price * 0.008, 2)
+    # ADR-scaled rupee stop-loss (Rs.4-Rs.5) and target (Rs.7-Rs.10) on Rs.25+ ADR stock
+    assert 4.0 <= round(sell_sig.stop_loss - sell_sig.entry_price, 2) <= 5.0
+    assert 7.0 <= round(sell_sig.entry_price - sell_sig.target_price, 2) <= 10.0
 
-    # 2) Unanimous 3 green 09:15-09:17 bars on RELIANCE -> triggers right at 09:18 IST even far below CPR/VWAP
+    # 2) Unanimous 3 green 09:15-09:17 bars on RELIANCE -> triggers right at 09:18 IST even with flat EMA & inside CPR
     _seed_mtf_bias(scalper, "RELIANCE", Side.BUY, m5_crossover=True)
-    # Force flat M1 EMA20 before 09:18 to prove flat EMA does not block
+    scalper.seed_cpr("RELIANCE", cpr_bottom=2990.0, cpr_top=3020.0)
+    # Force flat M1 EMA20 before 09:18 (< 10:00 IST allows freely even inside CPR)
     scalper._m1_ema20["RELIANCE"] = 3000.0
     scalper._m1_ema20_prev["RELIANCE"] = 3000.0
     for m, px_o, px_c in [(15, 2990, 2994), (16, 2994, 2998), (17, 2998, 3002)]:
@@ -333,54 +335,139 @@ async def test_scalper_0918_start_mtf_macd_2bar_no_flat_ema_cpr_block(monkeypatc
     buy_sig = emitted[1]
     assert buy_sig.tradingsymbol == "RELIANCE"
     assert buy_sig.side == Side.BUY
-    assert buy_sig.entry_price - buy_sig.stop_loss >= round(3.0 * 10.0, 2)
+    assert 4.0 <= round(buy_sig.entry_price - buy_sig.stop_loss, 2) <= 5.0
+    assert 7.0 <= round(buy_sig.target_price - buy_sig.entry_price, 2) <= 10.0
 
 
 @pytest.mark.asyncio
-async def test_dual_break_early_exit_ignores_5m_drama_and_single_break(monkeypatch):
-    """Dual-Break Early Exit triggers ONLY when short-term EMA bends AND 15m MACD flips simultaneously."""
+async def test_no_15m_dual_break_early_exit_and_pure_mtf_macd_rules(monkeypatch):
+    """
+    Verifies pure MTF MACD rules for NIFTY50_SCALP:
+    (a) Evaluates non-NIFTY50 universe stocks (>= Rs.1,000, ADR >= Rs.10) with low RVOL and without NIFTY 50 alignment.
+    (b) Requires 1H/2H/4H + 30m MACD bias, 2 matching candles, and a COMPLETED M5 close MACD crossover (no mid-candle flicker).
+    (c) Blocks entries after 14:15 IST and skips flat midday (>= 10:00 IST) inside-CPR chop.
+    (d) 15m MACD flips do NOT emit DUAL_BREAK_EARLY_EXIT; profit-only CPR breakout ride & post-loss 15m cooldown work cleanly.
+    """
+    from shared.enums import ClusterRegime
+    from shared.schemas import ClosedTrade, StockProfile
+    from trading_engine.data.candle_aggregator import CandleAggregator
+    from trading_engine.execution.order_manager import OrderManager
+    from trading_engine.execution.paper_broker import PaperBroker
+    from trading_engine.strategy.live_runner import LiveStrategyRunner
+
     monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
+    monkeypatch.setattr(settings, "min_trade_price", 1000.0)
+    monkeypatch.setattr(settings, "min_daily_adr_rupees", 10.0)
+
     bus = EventBus()
+    emitted: List[Signal] = []
     early_exits: List[EarlyExitEvent] = []
+
+    async def _cap_sig(evt: SignalEvent):
+        emitted.append(evt.signal)
 
     async def _cap_exit(evt: EarlyExitEvent):
         early_exits.append(evt)
 
+    bus.subscribe(SignalEvent, _cap_sig)
     bus.subscribe(EarlyExitEvent, _cap_exit)
+
+    agg = CandleAggregator(event_bus=bus)
+    agg._daily_cpr["PERSISTENT"] = {"tc": 4050.0, "pivot": 4025.0, "bc": 4000.0}
+
+    non_nifty50_profile = StockProfile(
+        tradingsymbol="PERSISTENT",
+        instrument_token=4701441,
+        parent_index="NIFTY IT",
+        index_token=259849,
+        cluster_regime=ClusterRegime.TREND_MOMENTUM,
+        beta_5y=1.1,
+        adr_pct=2.0,
+        atr_multiplier_sl=1.5,
+        atr_multiplier_tp=2.5,
+        min_rvol_threshold=1.5,
+        oos_sharpe=1.5,
+        oos_profit_factor=1.6,
+        is_active=True,
+    )
+    runner = LiveStrategyRunner(event_bus=bus, profiles={"PERSISTENT": non_nifty50_profile})
     pos = Position(
         tradingsymbol="HDFCBANK",
         side=Side.BUY,
         quantity=40,
         average_entry_price=1650.0,
         ltp=1650.0,
-        stop_loss=1625.0,
-        target_price=1695.0,
+        stop_loss=1646.0,
+        target_price=1657.0,
         strategy_name="NIFTY50_SCALP",
         entry_time=_ist(9, 25),
     )
-    scalper = Nifty50Scalper(event_bus=bus, sentinel_orchestrator=_DummySentinel(), open_positions={"HDFCBANK": pos})
+    om = OrderManager(event_bus=bus, broker=PaperBroker(event_bus=bus), candle_aggregator=agg)
+    om.open_positions["HDFCBANK"] = pos
+    om._initial_sl["HDFCBANK"] = 1646.0
+    om._initial_tp["HDFCBANK"] = 1657.0
+    om._initial_risk["HDFCBANK"] = 4.0
 
-    # Seed rising 15m MACD initially & rising EMA
-    scalper.seed_timeframe_closes("HDFCBANK", 15, _bullish_closes(start=1600.0, count=35, step=1.5))
-    scalper._m1_ema20["HDFCBANK"] = 1652.0
-    scalper._m1_ema20_prev["HDFCBANK"] = 1650.0
+    scalper = Nifty50Scalper(
+        event_bus=bus,
+        sentinel_orchestrator=_DummySentinel(),
+        candle_aggregator=agg,
+        strategy_runner=runner,
+        open_positions=om.open_positions,
+    )
+    om.on_trade_closed = scalper.record_closed_trade
 
-    # Brief 5m pullback: short-term EMA bends down slightly while 15m MACD is still bullish -> NO early exit!
-    await bus.publish(CandleCloseEvent(candle=_candle("HDFCBANK", Timeframe.M1, 9, 32, 1650, 1651, 1644, 1645, vwap=1648)))
-    assert len(early_exits) == 0
-
-    # Seed M15 history where MACD is still >= Signal right before 09:45, then sharp drop at 09:45 crosses bearish!
-    m15_pre_cross = [round(1600.0 + i * 1.5, 2) for i in range(35)]
-    assert compute_macd(m15_pre_cross).macd > compute_macd(m15_pre_cross).signal
-    scalper.seed_timeframe_closes("HDFCBANK", 15, m15_pre_cross)
+    # (d) 15m MACD bearish flip + bent EMA20 on open HDFCBANK MUST NOT trigger DUAL_BREAK_EARLY_EXIT
+    m15_pre = [round(1600.0 + i * 1.5, 2) for i in range(35)]
+    scalper.seed_timeframe_closes("HDFCBANK", 15, m15_pre)
     scalper._m1_ema20["HDFCBANK"] = 1648.0
     scalper._m1_ema20_prev["HDFCBANK"] = 1651.0
-
-    # Publish bearish M15 candle dropping sharply so 15m MACD crosses down simultaneously while EMA bends down
     await bus.publish(CandleCloseEvent(candle=_candle("HDFCBANK", Timeframe.M15, 9, 45, 1650, 1651, 1615, 1618, vwap=1648)))
-    assert len(early_exits) == 1
-    assert early_exits[0].symbol == "HDFCBANK"
-    assert early_exits[0].reason == "DUAL_BREAK_EARLY_EXIT"
+    assert len(early_exits) == 0
+
+    # Verify profit-only trailing + CPR breakout ride in OrderManager without RVOL requirement
+    agg._daily_cpr["HDFCBANK"] = {"tc": 1653.0, "pivot": 1648.0, "bc": 1643.0}
+    res_mgr = await om.evaluate_profit_trade_manager(
+        _candle("HDFCBANK", Timeframe.M5, 10, 0, 1650, 1656, 1649, 1655, vwap=1649, rvol=0.4)
+    )
+    assert res_mgr in ("HALFWAY_SL_STEPPED", "TP_EXTENDED_SL_LOCKED")
+    assert pos.halfway_sl_stepped is True and pos.profit_locked_at_tp is True
+    assert pos.target_price == 1661.0  # Extended +1R (1657 + 4)
+
+    # (c-1) Midday (>= 10:00 IST) inside CPR (4000 <= close <= 4050) with flat EMA20 is skipped
+    for interval_min in (30, 60, 120, 240):
+        scalper.seed_timeframe_closes("PERSISTENT", interval_min, _bullish_closes(start=3900.0, count=40, step=2.5))
+    m5_declining = [round(4050.0 - i * 1.2, 2) for i in range(30)] + [4020.0]
+    m5_start = _ist(10, 5) - timedelta(minutes=5 * (len(m5_declining) - 1))
+    for i, px in enumerate(m5_declining):
+        scalper._append_direct_tf_close("PERSISTENT", 5, px, m5_start + timedelta(minutes=5 * i))
+    scalper._m1_ema20["PERSISTENT"] = 4025.0
+    scalper._m1_ema20_prev["PERSISTENT"] = 4025.0
+    # Two green M1 bars inside CPR at 10:06 & 10:07 (mid-M5 bar -> NO mid-candle flicker AND skipped as flat midday CPR)
+    await bus.publish(CandleCloseEvent(candle=_candle("PERSISTENT", Timeframe.M1, 10, 6, 4022, 4026, 4021, 4025, vwap=4020, rvol=0.2)))
+    await bus.publish(CandleCloseEvent(candle=_candle("PERSISTENT", Timeframe.M1, 10, 7, 4025, 4028, 4024, 4027, vwap=4020, rvol=0.2)))
+    assert len(emitted) == 0
+
+    # (b) Even outside CPR (> TC=4050), mid-candle M1 flicker at 10:08 MUST NOT fire before M5 closes at 10:09!
+    await bus.publish(CandleCloseEvent(candle=_candle("PERSISTENT", Timeframe.M1, 10, 8, 4052, 4062, 4051, 4060, vwap=4040, rvol=0.2)))
+    assert len(emitted) == 0
+
+    # When completed M5 bar closes at 10:09 / M5 close confirming M5 MACD bullish crossover -> fires cleanly (low RVOL=0.2, no NIFTY 50 needed)!
+    await bus.publish(CandleCloseEvent(candle=_candle("PERSISTENT", Timeframe.M1, 10, 9, 4060, 4068, 4059, 4066, vwap=4040, rvol=0.2)))
+    assert len(emitted) == 1
+    assert emitted[0].tradingsymbol == "PERSISTENT"
+    assert emitted[0].side == Side.BUY
+
+    # (c-2) After 14:15 IST cutoff -> blocked cleanly
+    scalper._last_signal_at.clear()
+    await bus.publish(CandleCloseEvent(candle=_candle("PERSISTENT", Timeframe.M1, 14, 16, 4066, 4070, 4065, 4069, vwap=4040, rvol=0.2)))
+    await bus.publish(CandleCloseEvent(candle=_candle("PERSISTENT", Timeframe.M1, 14, 19, 4069, 4074, 4068, 4073, vwap=4040, rvol=0.2)))
+    assert len(emitted) == 1  # Strictly blocked after 14:15 IST!
+
+    # Post-loss 15m per-symbol cooldown blocks re-entry for 15 minutes after closed loss
+    scalper.record_closed_trade("PERSISTENT", realized_pnl=-450.0, exit_time=_ist(11, 0))
+    assert scalper._in_cooldown("PERSISTENT", _ist(11, 10)) is True
+    assert scalper._in_cooldown("PERSISTENT", _ist(11, 16)) is False
 
 
 @pytest.mark.asyncio
@@ -449,7 +536,7 @@ async def test_single_candle_close_subscription_and_gemini_routing(monkeypatch):
 
 
 def test_portfolio_risk_isolated_scalp_slot_and_sizing():
-    """NIFTY50_SCALP uses isolated 1-slot bucket with 0.20% risk and 09:18-11:15 / 13:30-14:30 windows."""
+    """NIFTY50_SCALP uses isolated slot bucket with 0.20% risk and 09:18-14:15 IST entry window."""
     gatekeeper = PortfolioRiskGatekeeper(trading_mode=TradingMode.PAPER, allocated_capital=500000.0)
     gatekeeper.max_open_positions = 3
     gatekeeper.max_scalp_positions = 1
@@ -494,7 +581,7 @@ def test_portfolio_risk_isolated_scalp_slot_and_sizing():
         target_price=2545.0,
         confidence=0.82,
         strategy_name="NIFTY50_SCALP",
-        generated_at_ist=_ist(12, 30),
+        generated_at_ist=_ist(14, 20),
     )
     assert gatekeeper.calculate_position_size(off_window_scalp) == 0
 
@@ -1076,13 +1163,13 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
     assert sig_icici.stop_loss == 1198.0
     assert sig_icici.target_price == 1203.5
 
-    # 4. Nifty50Scalper enforces min ADR >= Rs.10 with clear funnel log
+    # 4. Nifty50Scalper enforces min ADR >= Rs.10 on active universe stock with clear funnel log
     monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
     scalper = Nifty50Scalper(event_bus=bus, sentinel_orchestrator=_DummySentinel(), strategy_runner=runner)
-    scalper.seed_daily_adr("RELIANCE", 6.50)
-    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 10, 5, 2500.0, 2502.0, 2499.0, 2501.0, vwap=2500.0)))
+    scalper.seed_daily_adr("ICICIBANK", 6.50)
+    await bus.publish(CandleCloseEvent(candle=_candle("ICICIBANK", Timeframe.M1, 10, 5, 1200.0, 1202.0, 1199.0, 1201.0, vwap=1200.0)))
     assert any(
         "M1 scalp skipped: Daily ADR Rs.6.50 below min Rs.10.00" in log["reason"]
         for log in runner.funnel_logs
-        if log["symbol"] == "RELIANCE"
+        if log["symbol"] == "ICICIBANK"
     )

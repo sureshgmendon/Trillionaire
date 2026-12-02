@@ -1,52 +1,49 @@
 """
-Trillionaire Trading Engine - Parallel NIFTY 50 Quick Scalp (MTF MACD + 2-Bar Entry)
+Trillionaire Trading Engine - Pure Multi-Timeframe MACD Scalp Engine (NIFTY50_SCALP)
 Runs independently of the main M5 LiveStrategyRunner when settings.enable_nifty50_scalp is enabled:
-- Morning window opens at 09:18 IST after the first three 1m candles (09:15-09:18) settle cleanly,
-  falling back to waiting for 09:20 IST when opening 1m direction is mixed/indecisive.
-- Higher-timeframe directional bias: 1H, 2H, 4H MACD alignment confirmed by 30m MACD momentum.
-- Fast 2-bar entry: 2 consecutive matching M1 candles + confirming M5 MACD crossover,
-  without blocking on flat short-term EMA or uncrossed CPR levels.
-- Dual-Break Early Exit: exits active positions early only when BOTH short-term EMA flattens/bends
-  against the trade AND 15m MACD crosses over against the trade simultaneously (ignoring 5m noise).
-- Wide Rupee Safety Seatbelt: generous hard stop underneath every position to absorb 5m volatility spikes.
+- Evaluates all active universe stocks meeting min_trade_price (>= Rs.1,000) and min_daily_adr_rupees (>= Rs.10),
+  without RVOL/volume, NIFTY 50 index alignment, EMA(200), or before-10:00 flat-EMA/CPR blockers.
+- Active entry window: 09:18 IST (after first 3 unanimous M1 bars, else 09:20 IST) through 14:15 IST.
+- Entry trigger: Higher-timeframe 1H/2H/4H + 30m MACD bias + 2 consecutive matching candles
+  confirmed by a completed M5 bar close MACD crossover (never mid-candle flickers).
+- Flat Midday CPR Filter (>= 10:00 IST): skips only when price is stuck inside daily CPR (BC <= close <= TC)
+  with a flat EMA(20) slope.
+- Protected at all times by ADR-scaled rupee SL/TP, profit-only trailing, and 15-min post-loss cooldown;
+  never exits early on 15m MACD pullbacks (no DUAL_BREAK_EARLY_EXIT).
 """
 
 from collections import deque
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 import uuid
 from loguru import logger
 
 from config.settings import settings
 from sentinel.orchestrator import SentinelOrchestrator
-from shared.constants import IST_TZ, NIFTY50_SYMBOLS
+from shared.constants import IST_TZ
 from shared.enums import SentinelStatus, Side, Timeframe
 from shared.schemas import Candle, Signal, Tick
 from trading_engine.core.event_bus import (
     CandleCloseEvent,
-    EarlyExitEvent,
     EventBus,
     FunnelLogEvent,
     SignalEvent,
     TickEvent,
     bus,
 )
+from trading_engine.strategy.live_runner import compute_adr_scaled_sl_tp
 
 SCALP_STRATEGY_NAME = "NIFTY50_SCALP"
 NIFTY_INDEX_SYMBOL = "NIFTY 50"
-MIN_SCALP_PRICE = 1500.0
 COOLDOWN_SECONDS = 15 * 60
-WIDE_SEATBELT_PCT = 0.008
-WIDE_SEATBELT_ATR_MULT = 3.0
-WIDE_SEATBELT_TP_R = 1.8
 EMA20_ALPHA = 2.0 / 21.0
+FLAT_EMA_SLOPE_PCT = 0.0002
 
-RESAMPLED_INTERVALS_MIN: Tuple[int, ...] = (5, 15, 30, 60, 120, 240)
+RESAMPLED_INTERVALS_MIN: Tuple[int, ...] = (15, 30, 60, 120, 240)
 
 SCALP_WINDOWS: Tuple[Tuple[time, time], ...] = (
-    (time(9, 18), time(11, 15)),
-    (time(13, 30), time(14, 30)),
+    (time(9, 18), time(14, 15)),
 )
 
 
@@ -122,7 +119,7 @@ def compute_macd(
 
 
 def is_within_scalp_window(ts: datetime) -> bool:
-    """Returns True when IST wall-clock time is inside 09:18-11:15 or 13:30-14:30."""
+    """Returns True when IST wall-clock time is inside 09:18-14:15 IST."""
     ist_ts = ts.astimezone(IST_TZ) if ts.tzinfo else ts
     t = ist_ts.time()
     return any(start <= t <= end for start, end in SCALP_WINDOWS)
@@ -143,7 +140,7 @@ def _bucket_start_ist(dt: datetime, interval_min: int) -> datetime:
 
 
 class Nifty50Scalper:
-    """Isolated M1 scalper using MTF MACD alignment, 2-bar entry, and Dual-Break early exit."""
+    """Pure MTF MACD + 2-candle + completed M5 crossover scalper without premature 15m exits."""
 
     def __init__(
         self,
@@ -163,16 +160,21 @@ class Nifty50Scalper:
         self._latest_candles: Dict[Tuple[str, Timeframe], Candle] = {}
         self._latest_ticks: Dict[str, Tick] = {}
         self._daily_adr_rupees: Dict[str, float] = {}
+        self._cpr_levels: Dict[str, Tuple[float, float]] = {}
         self._m1_history: Dict[str, Deque[Candle]] = {}
+        self._m5_history: Dict[str, Deque[Candle]] = {}
         self._m1_ema20: Dict[str, float] = {}
         self._m1_ema20_prev: Dict[str, float] = {}
         self._opening_bars: Dict[Tuple[str, date], List[int]] = {}
         self._resampled_closes: Dict[Tuple[str, int], Deque[float]] = {}
+        self._completed_m5_closes: Dict[str, Deque[float]] = {}
+        self._current_m5_bucket: Dict[str, Tuple[datetime, float]] = {}
+        self._last_completed_m5_ts: Dict[str, datetime] = {}
         self._active_bucket_ts: Dict[Tuple[str, int], datetime] = {}
         self._m5_crossover_side: Dict[str, Tuple[Side, datetime]] = {}
-        self._evaluated_m1_keys: set[Tuple[str, datetime]] = set()
+        self._evaluated_candle_keys: set[Tuple[str, Timeframe, datetime]] = set()
         self._last_signal_at: Dict[str, datetime] = {}
-        self._early_exit_emitted: set[Tuple[str, datetime]] = set()
+        self._last_loss_at: Dict[str, datetime] = {}
         self.emitted_signals: List[Signal] = []
 
         self.bus.subscribe(CandleCloseEvent, self.on_candle_close)
@@ -180,15 +182,77 @@ class Nifty50Scalper:
 
     def seed_timeframe_closes(self, sym: str, interval_min: int, closes: Sequence[float]) -> None:
         """Seeds closing price history for a given symbol and timeframe interval (e.g. 5, 15, 30, 60, 120, 240)."""
-        buf = self._resampled_closes.setdefault((sym, interval_min), deque(maxlen=300))
-        buf.clear()
+        target = (
+            self._completed_m5_closes.setdefault(sym, deque(maxlen=300))
+            if interval_min == 5
+            else self._resampled_closes.setdefault((sym, interval_min), deque(maxlen=300))
+        )
+        target.clear()
         for c in closes:
-            buf.append(float(c))
+            target.append(float(c))
 
     def seed_daily_adr(self, symbol: str, adr_rupees: float) -> None:
         """Seeds 14-day Average Daily Range (INR) for minimum daily swing verification."""
         if adr_rupees > 0:
             self._daily_adr_rupees[symbol] = round(float(adr_rupees), 2)
+
+    def seed_cpr(self, symbol: str, cpr_bottom: float, cpr_top: float) -> None:
+        """Seeds daily CPR zone boundaries (BC, TC) for midday chop filtering."""
+        self._cpr_levels[symbol] = (
+            round(min(float(cpr_bottom), float(cpr_top)), 2),
+            round(max(float(cpr_bottom), float(cpr_top)), 2),
+        )
+
+    def record_closed_trade(
+        self,
+        trade_or_symbol: Any,
+        realized_pnl: Optional[float] = None,
+        exit_time: Optional[datetime] = None,
+    ) -> None:
+        """Enforces a 15-minute per-symbol cooldown whenever a trade closes at a loss."""
+        if isinstance(trade_or_symbol, str):
+            sym = trade_or_symbol
+            pnl_val = float(realized_pnl or 0.0)
+            ex_ts = exit_time or datetime.now(IST_TZ)
+        else:
+            sym = getattr(trade_or_symbol, "symbol", "") or getattr(trade_or_symbol, "tradingsymbol", "")
+            pnl_val = float(getattr(trade_or_symbol, "realized_pnl", 0.0) or 0.0)
+            ex_ts = getattr(trade_or_symbol, "exit_time", None) or datetime.now(IST_TZ)
+
+        if not sym or pnl_val >= 0.0:
+            return
+        ex_ist = ex_ts.astimezone(IST_TZ) if ex_ts.tzinfo else ex_ts.replace(tzinfo=IST_TZ)
+        self._last_loss_at[sym] = ex_ist
+
+    def _resolve_cpr_bounds(self, symbol: str) -> Optional[Tuple[float, float]]:
+        if symbol in self._cpr_levels:
+            return self._cpr_levels[symbol]
+        if self.candle_aggregator is not None and hasattr(self.candle_aggregator, "get_daily_cpr"):
+            cpr = self.candle_aggregator.get_daily_cpr(symbol)
+            if isinstance(cpr, dict) and cpr.get("bc") is not None and cpr.get("tc") is not None:
+                return (round(min(float(cpr["bc"]), float(cpr["tc"])), 2), round(max(float(cpr["bc"]), float(cpr["tc"])), 2))
+        if self.strategy_runner is not None:
+            runner_cpr = getattr(self.strategy_runner, "_cpr_levels", {}).get(symbol)
+            if runner_cpr is not None:
+                return (round(min(float(runner_cpr[0]), float(runner_cpr[1])), 2), round(max(float(runner_cpr[0]), float(runner_cpr[1])), 2))
+        return None
+
+    def _is_flat_midday_cpr_chop(self, symbol: str, close_px: float, bar_ts: datetime) -> bool:
+        """Before 10:00 IST allows freely; >= 10:00 IST skips only if inside daily CPR with flat EMA(20)."""
+        if bar_ts.time() < time(10, 0):
+            return False
+        bounds = self._resolve_cpr_bounds(symbol)
+        if bounds is None:
+            return False
+        bc, tc = bounds
+        if not (bc <= close_px <= tc):
+            return False
+        ema_curr = self._m1_ema20.get(symbol)
+        ema_prev = self._m1_ema20_prev.get(symbol)
+        if ema_curr is None or ema_prev is None or ema_curr <= 0:
+            return False
+        slope_pct = abs(ema_curr - ema_prev) / ema_curr
+        return slope_pct <= FLAT_EMA_SLOPE_PCT
 
     def _resolve_daily_adr_rupees(self, symbol: str, price: float, candle: Candle) -> float:
         """Resolves daily ADR (INR) from seeded warmup, CandleAggregator, strategy profile, or M1 ATR."""
@@ -211,43 +275,69 @@ class Nifty50Scalper:
         self._latest_ticks[event.tick.tradingsymbol] = event.tick
 
     async def on_candle_close(self, event: CandleCloseEvent) -> None:
-        """Caches multi-timeframe bars, checks Dual-Break Early Exit, and evaluates M1 scalp entries."""
+        """Caches multi-timeframe bars and evaluates pure MTF MACD entries without 15m early exits."""
         candle = event.candle
         sym = candle.tradingsymbol
         bar_ts = candle.timestamp_ist.astimezone(IST_TZ) if candle.timestamp_ist.tzinfo else candle.timestamp_ist.replace(tzinfo=IST_TZ)
         self._latest_candles[(sym, candle.timeframe)] = candle
 
-        # Direct higher-timeframe events (M5 / M15) update their indicator streams cleanly
-        if candle.timeframe in (Timeframe.M5, Timeframe.M15):
-            self._append_direct_tf_close(sym, candle.timeframe.minutes, candle.close, bar_ts)
-            if candle.timeframe == Timeframe.M15 and getattr(settings, "enable_nifty50_scalp", False):
-                await self._maybe_dual_break_exit(sym, candle, bar_ts)
+        # Never generate scalp trades on benchmark or sector indices directly
+        is_index_symbol = sym == NIFTY_INDEX_SYMBOL or sym.startswith("NIFTY ")
+
+        # Deduplicate duplicate events at exact (symbol, timeframe, timestamp)
+        eval_key = (sym, candle.timeframe, bar_ts)
+        if eval_key in self._evaluated_candle_keys:
+            return
+        if len(self._evaluated_candle_keys) > 30000:
+            self._evaluated_candle_keys.clear()
+        self._evaluated_candle_keys.add(eval_key)
+
+        if candle.timeframe == Timeframe.M15:
+            self._append_direct_tf_close(sym, 15, candle.close, bar_ts)
             return
 
-        if not getattr(settings, "enable_nifty50_scalp", False):
+        if candle.timeframe == Timeframe.M5:
+            if not is_index_symbol:
+                self._m5_history.setdefault(sym, deque(maxlen=60)).append(candle)
+            self._append_direct_tf_close(sym, 5, candle.close, bar_ts)
+            if not getattr(settings, "enable_nifty50_scalp", False) or is_index_symbol:
+                return
+            await self._evaluate_entry_and_emit(sym, candle, bar_ts, count_funnel=False)
             return
 
-        if candle.timeframe != Timeframe.M1 or sym == NIFTY_INDEX_SYMBOL:
+        if candle.timeframe != Timeframe.M1 or is_index_symbol:
             return
 
-        # Prevent duplicate evaluation / 4x funnel increments if identical M1 bar arrives more than once
-        eval_key = (sym, bar_ts)
-        if eval_key in self._evaluated_m1_keys:
-            return
-        if len(self._evaluated_m1_keys) > 25000:
-            self._evaluated_m1_keys.clear()
-        self._evaluated_m1_keys.add(eval_key)
-
-        ema_20 = self._update_m1_ema20(sym, candle)
+        self._update_m1_ema20(sym, candle)
         self._m1_history.setdefault(sym, deque(maxlen=60)).append(candle)
         self._update_resampled_from_m1(sym, candle.close, bar_ts)
         self._record_opening_direction(sym, candle, bar_ts)
 
-        # Active position monitoring: ignore 5m noise, only exit on Dual-Break (short-term EMA bend + 15m MACD flip)
-        if sym in self.open_positions:
-            await self._maybe_dual_break_exit(sym, candle, bar_ts)
+        if not getattr(settings, "enable_nifty50_scalp", False):
+            return
 
-        if self.is_paused or sym not in NIFTY50_SYMBOLS:
+        await self._evaluate_entry_and_emit(sym, candle, bar_ts, count_funnel=True)
+
+    def _is_active_universe_symbol(self, sym: str) -> bool:
+        """Allows any active universe symbol when profiles are loaded (no NIFTY 50 restriction)."""
+        if sym == NIFTY_INDEX_SYMBOL or sym.startswith("NIFTY "):
+            return False
+        if self.strategy_runner is not None and getattr(self.strategy_runner, "profiles", None):
+            prof = self.strategy_runner.profiles.get(sym)
+            return prof is not None and bool(prof.is_active)
+        return True
+
+    async def _evaluate_entry_and_emit(
+        self,
+        sym: str,
+        candle: Candle,
+        bar_ts: datetime,
+        count_funnel: bool = True,
+    ) -> None:
+        if self.is_paused or not self._is_active_universe_symbol(sym):
+            return
+
+        if sym in self.open_positions:
             return
 
         if not is_within_scalp_window(bar_ts):
@@ -256,9 +346,10 @@ class Nifty50Scalper:
         if not self._is_opening_settled(sym, bar_ts):
             return
 
-        self._increment_funnel_counter("candles_evaluated")
+        if count_funnel:
+            self._increment_funnel_counter("candles_evaluated")
 
-        min_price = max(float(getattr(settings, "min_trade_price", 1000.0)), MIN_SCALP_PRICE)
+        min_price = float(getattr(settings, "min_trade_price", 1000.0))
         ltp = self._get_latest_price(sym, candle.close)
         if ltp < min_price:
             await self._emit_funnel_log(
@@ -281,7 +372,7 @@ class Nifty50Scalper:
             return
 
         if self._in_cooldown(sym, bar_ts):
-            await self._emit_funnel_log(candle, "EVAL", False, "M1 scalp skipped: 15m symbol cooldown active")
+            await self._emit_funnel_log(candle, "EVAL", False, "M1 scalp skipped: 15m symbol/post-loss cooldown active")
             return
 
         sentinel_tag = self.sentinel.get_effective_risk_multiplier(sym)
@@ -289,23 +380,55 @@ class Nifty50Scalper:
             await self._emit_funnel_log(candle, "EVAL", False, f"M1 scalp blocked by Sentinel: {sentinel_tag.reason}")
             return
 
-        side = self._evaluate_scalp_side(sym, candle, bar_ts)
-        if side is None:
+        if self._is_flat_midday_cpr_chop(sym, candle.close, bar_ts):
             await self._emit_funnel_log(
                 candle,
                 "EVAL",
-                True,
-                f"M1 MTF MACD evaluated (EMA20={ema_20:.2f}, Close={candle.close:.2f})",
+                False,
+                f"M1 scalp skipped: Flat midday chop inside CPR (Close={candle.close:.2f})",
             )
             return
 
+        side = self._evaluate_scalp_side(sym, candle, bar_ts)
+        if side is None:
+            if count_funnel:
+                ema_val = float(self._m1_ema20.get(sym, candle.close))
+                await self._emit_funnel_log(
+                    candle,
+                    "EVAL",
+                    True,
+                    f"M1 MTF MACD evaluated (EMA20={ema_val:.2f}, Close={candle.close:.2f})",
+                )
+            return
+
         entry = round(candle.close, 2)
-        stop_loss, target_price = self._calculate_wide_seatbelt_levels(entry, side, candle.atr_14)
+        stop_loss, target_price, sl_dist, tp_dist = compute_adr_scaled_sl_tp(
+            entry_price=entry,
+            side=side,
+            adr_rupees=daily_adr_rs,
+        )
+
+        parent_idx = NIFTY_INDEX_SYMBOL
+        if self.strategy_runner is not None:
+            prof = getattr(self.strategy_runner, "profiles", {}).get(sym)
+            if prof is not None and getattr(prof, "parent_index", None):
+                parent_idx = prof.parent_index
+
+        cpr_bounds = self._resolve_cpr_bounds(sym)
+        metadata: Dict[str, Any] = {
+            "strategy": SCALP_STRATEGY_NAME,
+            "adr_rupees": daily_adr_rs,
+            "adr_sl_dist": sl_dist,
+            "adr_tp_dist": tp_dist,
+        }
+        if cpr_bounds is not None:
+            metadata["cpr_bc"] = cpr_bounds[0]
+            metadata["cpr_tc"] = cpr_bounds[1]
 
         sig = Signal(
             signal_id=str(uuid.uuid4()),
             tradingsymbol=sym,
-            parent_index=NIFTY_INDEX_SYMBOL,
+            parent_index=parent_idx,
             side=side,
             entry_price=entry,
             stop_loss=stop_loss,
@@ -313,6 +436,7 @@ class Nifty50Scalper:
             confidence=0.84,
             strategy_name=SCALP_STRATEGY_NAME,
             generated_at_ist=bar_ts,
+            metadata=metadata,
         )
         self._last_signal_at[sym] = bar_ts
         self.emitted_signals.append(sig)
@@ -323,38 +447,66 @@ class Nifty50Scalper:
             candle,
             "SIGNAL",
             True,
-            f"M1 scalp MTF MACD + 2-bar signal: {side.value} @ Rs.{entry:.2f} (SL: {stop_loss:.2f}, TP: {target_price:.2f})",
+            f"MTF MACD + M5 close signal: {side.value} @ Rs.{entry:.2f} (SL: {stop_loss:.2f}, TP: {target_price:.2f})",
         )
         logger.info(
             f"[{SCALP_STRATEGY_NAME}] {side.value} {sym} @ {entry:.2f} | "
-            f"WideSeatbeltSL={stop_loss:.2f} TP={target_price:.2f} RVOL={candle.rvol:.2f}"
+            f"ADR-SL={stop_loss:.2f} ADR-TP={target_price:.2f} (ADR=Rs.{daily_adr_rs:.2f})"
         )
         await self.bus.publish(SignalEvent(signal=sig))
 
-    def _calculate_wide_seatbelt_levels(self, entry: float, side: Side, atr_14: float) -> Tuple[float, float]:
-        """Computes a wide rupee safety seatbelt stop-loss and proportional target."""
-        atr_band = WIDE_SEATBELT_ATR_MULT * atr_14 if atr_14 > 0 else 0.0
-        sl_dist = max(atr_band, entry * WIDE_SEATBELT_PCT)
-        tp_dist = sl_dist * WIDE_SEATBELT_TP_R
-        if side == Side.BUY:
-            return round(entry - sl_dist, 2), round(entry + tp_dist, 2)
-        return round(entry + sl_dist, 2), round(entry - tp_dist, 2)
-
     def _append_direct_tf_close(self, sym: str, interval_min: int, close_px: float, bar_ts: datetime) -> None:
-        buf = self._resampled_closes.setdefault((sym, interval_min), deque(maxlen=300))
         b_ts = _bucket_start_ist(bar_ts, interval_min)
+        if interval_min == 5:
+            buf = self._completed_m5_closes.setdefault(sym, deque(maxlen=300))
+            last_ts = self._last_completed_m5_ts.get(sym)
+            if last_ts == b_ts and buf:
+                buf[-1] = float(close_px)
+            else:
+                self._last_completed_m5_ts[sym] = b_ts
+                buf.append(float(close_px))
+            self._current_m5_bucket[sym] = (b_ts, float(close_px))
+            if len(buf) >= 2:
+                self._record_m5_crossover(sym, bar_ts)
+            return
+
         key = (sym, interval_min)
+        buf = self._resampled_closes.setdefault(key, deque(maxlen=300))
         if self._active_bucket_ts.get(key) == b_ts and buf:
             buf[-1] = float(close_px)
         else:
             self._active_bucket_ts[key] = b_ts
             buf.append(float(close_px))
 
-        if interval_min == 5 and len(buf) >= 2:
-            self._record_m5_crossover(sym, buf, bar_ts)
-
     def _update_resampled_from_m1(self, sym: str, close_px: float, bar_ts: datetime) -> None:
-        """Aggregates incoming M1 closes into 5m, 15m, 30m, 1H, 2H, and 4H close streams."""
+        """
+        Aggregates incoming M1 closes into higher timeframes.
+        Strictly finalizes M5 closes ONLY upon completed 5-minute bar boundary (never mid-candle).
+        """
+        b5_ts = _bucket_start_ist(bar_ts, 5)
+        prev_bucket = self._current_m5_bucket.get(sym)
+        if prev_bucket is not None and prev_bucket[0] < b5_ts:
+            prev_ts, prev_close = prev_bucket
+            if self._last_completed_m5_ts.get(sym) != prev_ts:
+                buf5 = self._completed_m5_closes.setdefault(sym, deque(maxlen=300))
+                buf5.append(float(prev_close))
+                self._last_completed_m5_ts[sym] = prev_ts
+                if len(buf5) >= 2:
+                    self._record_m5_crossover(sym, prev_ts + timedelta(minutes=4))
+
+        self._current_m5_bucket[sym] = (b5_ts, float(close_px))
+
+        # Finalize current M5 bar cleanly on its 5th minute (e.g., 09:19 closes 09:15-09:19, 09:24 closes 09:20-09:24)
+        if (bar_ts.minute % 5) == 4:
+            buf5 = self._completed_m5_closes.setdefault(sym, deque(maxlen=300))
+            if self._last_completed_m5_ts.get(sym) == b5_ts and buf5:
+                buf5[-1] = float(close_px)
+            else:
+                self._last_completed_m5_ts[sym] = b5_ts
+                buf5.append(float(close_px))
+            if len(buf5) >= 2:
+                self._record_m5_crossover(sym, bar_ts)
+
         for interval_min in RESAMPLED_INTERVALS_MIN:
             b_ts = _bucket_start_ist(bar_ts, interval_min)
             key = (sym, interval_min)
@@ -364,15 +516,16 @@ class Nifty50Scalper:
             else:
                 self._active_bucket_ts[key] = b_ts
                 buf.append(float(close_px))
-                if interval_min == 5 and len(buf) >= 2:
-                    self._record_m5_crossover(sym, buf, bar_ts)
 
-    def _record_m5_crossover(self, sym: str, m5_closes: Sequence[float], bar_ts: datetime) -> None:
+    def _record_m5_crossover(self, sym: str, completed_bar_ts: datetime) -> None:
+        m5_closes = self._completed_m5_closes.get(sym)
+        if not m5_closes or len(m5_closes) < 2:
+            return
         snap = compute_macd(list(m5_closes))
         if snap.crossed_bullish:
-            self._m5_crossover_side[sym] = (Side.BUY, bar_ts)
+            self._m5_crossover_side[sym] = (Side.BUY, completed_bar_ts)
         elif snap.crossed_bearish:
-            self._m5_crossover_side[sym] = (Side.SELL, bar_ts)
+            self._m5_crossover_side[sym] = (Side.SELL, completed_bar_ts)
 
     def _record_opening_direction(self, sym: str, candle: Candle, bar_ts: datetime) -> None:
         """Tracks directional polarity of the first three 1m candles (09:15-09:17 IST)."""
@@ -393,16 +546,32 @@ class Nifty50Scalper:
             return True
         return False
 
-    def _evaluate_scalp_side(self, sym: str, m1: Candle, bar_ts: datetime) -> Optional[Side]:
-        """Confirms 1H/2H/4H + 30m MACD trend bias, M5 MACD crossover, and 2 consecutive matching M1 candles."""
+    def _evaluate_scalp_side(self, sym: str, candle: Candle, bar_ts: datetime) -> Optional[Side]:
+        """Confirms 1H/2H/4H + 30m MACD bias, 2 consecutive matching candles, and completed M5 MACD crossover."""
         m1_hist = self._m1_history.get(sym)
-        if not m1_hist or len(m1_hist) < 2:
-            return None
+        m5_hist = self._m5_history.get(sym)
 
-        prev_m1, curr_m1 = m1_hist[-2], m1_hist[-1]
-        two_green = prev_m1.close > prev_m1.open and curr_m1.close > curr_m1.open
-        two_red = prev_m1.close < prev_m1.open and curr_m1.close < curr_m1.open
-        if not (two_green or two_red):
+        two_green_m1 = bool(m1_hist and len(m1_hist) >= 2 and m1_hist[-2].close > m1_hist[-2].open and m1_hist[-1].close > m1_hist[-1].open)
+        two_red_m1 = bool(m1_hist and len(m1_hist) >= 2 and m1_hist[-2].close < m1_hist[-2].open and m1_hist[-1].close < m1_hist[-1].open)
+
+        two_green_m5 = bool(
+            candle.timeframe == Timeframe.M5
+            and m5_hist
+            and len(m5_hist) >= 2
+            and m5_hist[-2].close > m5_hist[-2].open
+            and m5_hist[-1].close > m5_hist[-1].open
+        )
+        two_red_m5 = bool(
+            candle.timeframe == Timeframe.M5
+            and m5_hist
+            and len(m5_hist) >= 2
+            and m5_hist[-2].close < m5_hist[-2].open
+            and m5_hist[-1].close < m5_hist[-1].open
+        )
+
+        two_green = two_green_m1 or two_green_m5
+        two_red = two_red_m1 or two_red_m5
+        if two_green == two_red:  # Neither matched or ambiguous
             return None
 
         candidate_side = Side.BUY if two_green else Side.SELL
@@ -418,76 +587,20 @@ class Nifty50Scalper:
             if candidate_side == Side.SELL and not snap.is_bearish_aligned:
                 return None
 
-        # 2. Confirming 5-minute (M5) MACD crossover
-        m5_closes = self._resampled_closes.get((sym, 5))
-        m5_snap = compute_macd(list(m5_closes)) if m5_closes and len(m5_closes) >= 2 else None
+        # 2. Confirming COMPLETED 5-minute (M5) MACD crossover (never mid-candle flickers)
+        m5_completed = self._completed_m5_closes.get(sym)
+        if not m5_completed or len(m5_completed) < 2:
+            return None
+        m5_snap = compute_macd(list(m5_completed))
         cross_rec = self._m5_crossover_side.get(sym)
-        recent_cross = (
-            cross_rec is not None
-            and cross_rec[0] == candidate_side
-            and (bar_ts - cross_rec[1]).total_seconds() <= 600
-        )
+        if cross_rec is None or cross_rec[0] != candidate_side:
+            return None
+        if (bar_ts - cross_rec[1]).total_seconds() > 600:
+            return None
 
         if candidate_side == Side.BUY:
-            m5_confirmed = (m5_snap is not None and m5_snap.crossed_bullish) or (
-                recent_cross and m5_snap is not None and m5_snap.macd > m5_snap.signal
-            )
-            return Side.BUY if m5_confirmed else None
-
-        m5_confirmed = (m5_snap is not None and m5_snap.crossed_bearish) or (
-            recent_cross and m5_snap is not None and m5_snap.macd < m5_snap.signal
-        )
-        return Side.SELL if m5_confirmed else None
-
-    async def _maybe_dual_break_exit(self, sym: str, candle: Candle, bar_ts: datetime) -> None:
-        """
-        Dual-Break Early Exit: exits active position early ONLY when BOTH
-        (a) short-term EMA flattens/bends against the trade AND
-        (b) 15m MACD crosses over against the trade simultaneously.
-        """
-        pos = self.open_positions.get(sym)
-        if pos is None:
-            return
-        if (sym, bar_ts) in self._early_exit_emitted:
-            return
-
-        ema_curr = self._m1_ema20.get(sym)
-        ema_prev = self._m1_ema20_prev.get(sym)
-        m15_closes = self._resampled_closes.get((sym, 15))
-        if ema_curr is None or ema_prev is None or not m15_closes or len(m15_closes) < 2:
-            return
-
-        m15_snap = compute_macd(list(m15_closes))
-        is_long = pos.side == Side.BUY
-        ema_bent_against = (ema_curr <= ema_prev) if is_long else (ema_curr >= ema_prev)
-        macd_15m_crossed_against = (
-            m15_snap.crossed_bearish or (m15_snap.macd < m15_snap.signal and m15_snap.prev_macd >= m15_snap.prev_signal)
-        ) if is_long else (
-            m15_snap.crossed_bullish or (m15_snap.macd > m15_snap.signal and m15_snap.prev_macd <= m15_snap.prev_signal)
-        )
-
-        if not (ema_bent_against and macd_15m_crossed_against):
-            return
-
-        self._early_exit_emitted.add((sym, bar_ts))
-        logger.warning(
-            f"[DUAL-BREAK EARLY EXIT] {sym} ({pos.side.value}): EMA20 bent ({ema_prev:.2f} -> {ema_curr:.2f}) "
-            f"& 15m MACD flipped ({m15_snap.macd:.3f} vs {m15_snap.signal:.3f})"
-        )
-        await self._emit_funnel_log(
-            candle,
-            "EXIT",
-            True,
-            f"Dual-Break Early Exit ({pos.side.value}: short-term EMA bent + 15m MACD flipped)",
-        )
-        await self.bus.publish(
-            EarlyExitEvent(
-                symbol=sym,
-                reason="DUAL_BREAK_EARLY_EXIT",
-                price=float(candle.close),
-                timestamp_ist=bar_ts,
-            )
-        )
+            return Side.BUY if (m5_snap.crossed_bullish or m5_snap.macd > m5_snap.signal) else None
+        return Side.SELL if (m5_snap.crossed_bearish or m5_snap.macd < m5_snap.signal) else None
 
     def _increment_funnel_counter(self, key: str) -> None:
         if self.strategy_runner is not None and hasattr(self.strategy_runner, "funnel_metrics"):
@@ -552,8 +665,10 @@ class Nifty50Scalper:
         return float(fallback_close)
 
     def _in_cooldown(self, sym: str, now_ts: datetime) -> bool:
-        prev = self._last_signal_at.get(sym)
-        if prev is None:
-            return False
-        prev_ist = prev.astimezone(IST_TZ) if prev.tzinfo else prev
-        return (now_ts - prev_ist).total_seconds() < COOLDOWN_SECONDS
+        for ts in (self._last_signal_at.get(sym), self._last_loss_at.get(sym)):
+            if ts is None:
+                continue
+            prev_ist = ts.astimezone(IST_TZ) if ts.tzinfo else ts
+            if (now_ts - prev_ist).total_seconds() < COOLDOWN_SECONDS:
+                return True
+        return False

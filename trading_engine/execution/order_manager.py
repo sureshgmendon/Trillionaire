@@ -74,6 +74,8 @@ class OrderManager:
         enable_oco_brackets: bool = True,
         enable_partial_booking: Optional[bool] = None,
         on_state_change: Optional[Callable[[], None]] = None,
+        on_trade_closed: Optional[Callable[[ClosedTrade], None]] = None,
+        candle_aggregator: Optional[Any] = None,
     ):
         self.bus = event_bus or bus
         self.broker = broker or PaperBroker(event_bus=self.bus)
@@ -83,6 +85,8 @@ class OrderManager:
         self.enable_oco_brackets = enable_oco_brackets
         self._explicit_enable_partial_booking = enable_partial_booking
         self.on_state_change = on_state_change
+        self.on_trade_closed = on_trade_closed
+        self.candle_aggregator = candle_aggregator
 
         # Rate Limiting: timestamps of sent orders
         self._order_timestamps: deque[float] = deque()
@@ -883,6 +887,12 @@ class OrderManager:
                             )
                             self._persist_realized_pnl_to_redis(self.risk_gatekeeper.realized_daily_pnl)
 
+                        if self.on_trade_closed is not None:
+                            try:
+                                self.on_trade_closed(closed_record)
+                            except Exception as cb_err:
+                                logger.debug(f"[ORDER MANAGER] on_trade_closed callback skipped: {cb_err}")
+
                         self._notify_state_change()
 
                         logger.info(
@@ -1003,8 +1013,18 @@ class OrderManager:
                 )
             pos.halfway_sl_stepped = True
 
-        # Rule 2: Within 15% of TP (progress >= 0.85) with strong RVOL >= 1.5 -> extend TP +1.0R & lock SL at orig_tp
-        if progress >= 0.85 and float(candle.rvol or 0.0) >= 1.5 and not pos.profit_locked_at_tp:
+        # Rule 2: Within 15% of TP (or CPR breakout on NIFTY50_SCALP) -> extend TP +1.0R and hold winner
+        is_scalp = pos.strategy_name == "NIFTY50_SCALP"
+        cpr_breakout = False
+        if is_scalp and self.candle_aggregator is not None and hasattr(self.candle_aggregator, "get_daily_cpr"):
+            cpr = self.candle_aggregator.get_daily_cpr(sym)
+            if isinstance(cpr, dict) and cpr.get("tc") is not None and cpr.get("bc") is not None:
+                cpr_breakout = (price > float(cpr["tc"])) if is_long else (price < float(cpr["bc"]))
+
+        allow_runner_extension = (progress >= 0.85 and float(candle.rvol or 0.0) >= 1.5) or (
+            is_scalp and (cpr_breakout or progress >= 0.85)
+        )
+        if allow_runner_extension and not pos.profit_locked_at_tp:
             extended_tp = round(orig_tp + risk_r, 2) if is_long else round(orig_tp - risk_r, 2)
             pos.target_price = extended_tp
             self._bracket_tp[sym] = extended_tp
@@ -1066,6 +1086,24 @@ class OrderManager:
                 self._bracket_sl[sym] = pending_lock
                 self._tp_sl_lock_level.pop(sym, None)
                 sl_changed = True
+
+        # Tick-level Profit-Only halfway SL trailing for NIFTY50_SCALP (once gain >= 50% to target)
+        if (
+            pos.strategy_name == "NIFTY50_SCALP"
+            and getattr(settings, "enable_profit_trade_manager", True)
+            and not pos.halfway_sl_stepped
+        ):
+            orig_tp = float(pos.original_target_price or self._initial_tp.get(sym) or pos.target_price)
+            tp_dist = (orig_tp - pos.average_entry_price) if is_long else (pos.average_entry_price - orig_tp)
+            gain = (tick.ltp - pos.average_entry_price) * dir_sign
+            if gain > 0 and tp_dist > 0 and (gain / tp_dist) >= 0.50:
+                halfway_sl = round((init_sl + pos.average_entry_price) / 2.0, 2)
+                improved = (halfway_sl > pos.stop_loss) if is_long else (halfway_sl < pos.stop_loss)
+                if improved:
+                    pos.stop_loss = halfway_sl
+                    self._bracket_sl[sym] = halfway_sl
+                    sl_changed = True
+                pos.halfway_sl_stepped = True
 
         # 1. Check +1R Profit Milestone -> 50% Partial Booking & Breakeven Advance
         hit_1r = (

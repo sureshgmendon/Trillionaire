@@ -150,6 +150,10 @@ class TrillionaireEngine:
             self.strategy_runner.open_positions = self.order_manager.open_positions
         if hasattr(self.nifty50_scalper, "open_positions"):
             self.nifty50_scalper.open_positions = self.order_manager.open_positions
+        if getattr(self.order_manager, "candle_aggregator", None) is None:
+            self.order_manager.candle_aggregator = self.candle_aggregator
+        if getattr(self.order_manager, "on_trade_closed", None) is None and hasattr(self.nifty50_scalper, "record_closed_trade"):
+            self.order_manager.on_trade_closed = self.nifty50_scalper.record_closed_trade
 
         self._live_broker = self.broker
 
@@ -895,6 +899,12 @@ class TrillionaireEngine:
                     self.strategy_runner.seed_daily_adr(sym, float(metrics["adr_rupees"]))
                 if hasattr(self.nifty50_scalper, "seed_daily_adr"):
                     self.nifty50_scalper.seed_daily_adr(sym, float(metrics["adr_rupees"]))
+            cpr_map = self.candle_aggregator.get_daily_cpr(sym) if hasattr(self.candle_aggregator, "get_daily_cpr") else None
+            if isinstance(cpr_map, dict) and cpr_map.get("bc") is not None and cpr_map.get("tc") is not None:
+                if hasattr(self.strategy_runner, "seed_cpr"):
+                    self.strategy_runner.seed_cpr(sym, float(cpr_map["bc"]), float(cpr_map["tc"]))
+                if hasattr(self.nifty50_scalper, "seed_cpr"):
+                    self.nifty50_scalper.seed_cpr(sym, float(cpr_map["bc"]), float(cpr_map["tc"]))
             if "NIFTY" in sym:
                 self.strategy_runner.seed_index_ema_20(sym, metrics.get("ema_20", 0.0))
                 if "prev_close" in metrics:
