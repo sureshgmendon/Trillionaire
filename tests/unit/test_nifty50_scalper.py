@@ -877,7 +877,8 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
     assert sig is not None
     assert sig.strategy_name == "MORNING_GAP_FILL"
     assert sig.side == Side.SELL
-    assert sig.target_price == 1000.0
+    assert sig.target_price < sig.entry_price
+    assert 4.0 <= sig.metadata["adr_tp_dist"] <= 7.0
 
     # Toggle off suppresses MORNING_GAP_FILL on gap-down candidate
     runner.seed_prev_close("ICICIBANK", 1000.0)
@@ -892,16 +893,16 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
         timeframe=Timeframe.M5,
         timestamp_ist=_ist(9, 45),
         open=982.0,
-        high=992.0,
+        high=1004.0,
         low=981.0,
-        close=991.0,
+        close=1003.0,
         volume=95000,
-        vwap=986.0,
-        ema_200=995.0,
+        vwap=995.0,
+        ema_200=1006.0,
         atr_14=4.0,
         rvol=1.5,
     )
-    runner.seed_opening_range("ICICIBANK", or_high=988.0, or_low=981.0)
+    runner.seed_opening_range("ICICIBANK", or_high=1001.0, or_low=981.0)
     assert await runner.on_candle_close(CandleCloseEvent(candle=bar_gap_down_off)) is None
 
     # Toggle ON fires BUY gap-fill
@@ -911,7 +912,8 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
     assert sig_buy is not None
     assert sig_buy.strategy_name == "MORNING_GAP_FILL"
     assert sig_buy.side == Side.BUY
-    assert sig_buy.target_price == 1000.0
+    assert sig_buy.target_price > sig_buy.entry_price
+    assert 4.0 <= sig_buy.metadata["adr_tp_dist"] <= 7.0
 
     # XLSX Strategy column verification
     assert PL_HEADERS[3] == "Strategy"
@@ -940,3 +942,147 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
     assert ws.cell(row=2, column=4).value == "MORNING_GAP_FILL"
     assert ws.cell(row=ws.max_row, column=12).value == 450.0
     assert ws.cell(row=ws.max_row, column=14).value == "COMBINED TOTAL P&L"
+
+
+@pytest.mark.asyncio
+async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(monkeypatch):
+    """
+    Verifies:
+    - Stocks < Rs.1,000 or 14-day daily ADR < Rs.10 are skipped across LiveStrategyRunner & Nifty50Scalper with funnel logs
+    - Single-trade notional is capped at Rs.2,50,000 on TIER_0_PAPER
+    - M5 signals scale rupee TP/SL smoothly to daily ADR (Rs.10-15 -> +Rs.3-4 / -Rs.2; Rs.25+ -> +Rs.7-10 / -Rs.4-5)
+    """
+    from shared.enums import ClusterRegime
+    from shared.schemas import StockProfile
+    from trading_engine.strategy.live_runner import LiveStrategyRunner, compute_adr_scaled_sl_tp
+
+    monkeypatch.setattr(settings, "enable_vision_filter", False)
+    monkeypatch.setattr(settings, "min_trade_price", 1000.0)
+    monkeypatch.setattr(settings, "min_daily_adr_rupees", 10.0)
+
+    # 1. ADR-scaled target math check
+    sl_10, tp_10, sl_d10, tp_d10 = compute_adr_scaled_sl_tp(1200.0, Side.BUY, adr_rupees=10.0)
+    assert sl_d10 == 2.0 and tp_d10 == 3.0
+    assert sl_10 == 1198.0 and tp_10 == 1203.0
+
+    _, _, sl_d15, tp_d15 = compute_adr_scaled_sl_tp(1200.0, Side.BUY, adr_rupees=15.0)
+    assert sl_d15 == 2.0 and tp_d15 == 4.0
+
+    _, _, sl_d30, tp_d30 = compute_adr_scaled_sl_tp(2500.0, Side.SELL, adr_rupees=30.0)
+    assert 4.0 <= sl_d30 <= 5.0 and 7.0 <= tp_d30 <= 10.0
+
+    # 2. Single-trade notional cap Rs.2,50,000 check
+    gatekeeper = PortfolioRiskGatekeeper(
+        trading_mode=TradingMode.PAPER,
+        allocated_capital=500000.0,
+        max_open_positions=2,
+        max_mis_leverage=4.5,
+        max_single_trade_notional=250000.0,
+        enable_profit_lock=False,
+    )
+    cap_sig = Signal(
+        signal_id="sig-cap-250k",
+        tradingsymbol="ICICIBANK",
+        parent_index="NIFTY BANK",
+        side=Side.BUY,
+        entry_price=1000.0,
+        stop_loss=998.0,  # Risk budget Rs.2,500 / Rs.2 = 1250 shares (Rs.12.5L raw) -> capped at 250 shares (Rs.2.5L)
+        target_price=1004.0,
+        confidence=0.85,
+        strategy_name="TrendMomentumStrategy",
+        generated_at_ist=_ist(10, 0),
+    )
+    qty = gatekeeper.calculate_position_size(cap_sig)
+    assert qty == 250
+    assert qty * 1000.0 == 250000.0
+
+    # 3. LiveStrategyRunner blocks sub-Rs.1,000 stocks and low-ADR (< Rs.10) stocks with funnel logs
+    bus = EventBus()
+    profiles = {
+        "CANBK": StockProfile(
+            tradingsymbol="CANBK",
+            instrument_token=2763265,
+            parent_index="NIFTY BANK",
+            index_token=260105,
+            cluster_regime=ClusterRegime.TREND_MOMENTUM,
+            beta_5y=1.2,
+            adr_pct=2.5,
+            min_rvol_threshold=1.5,
+            atr_multiplier_sl=1.5,
+            atr_multiplier_tp=2.5,
+            oos_sharpe=1.2,
+            oos_profit_factor=1.3,
+            is_active=True,
+        ),
+        "LOWADR": StockProfile(
+            tradingsymbol="LOWADR",
+            instrument_token=999999,
+            parent_index="NIFTY BANK",
+            index_token=260105,
+            cluster_regime=ClusterRegime.TREND_MOMENTUM,
+            beta_5y=0.6,
+            adr_pct=0.5,
+            min_rvol_threshold=1.2,
+            atr_multiplier_sl=1.5,
+            atr_multiplier_tp=2.5,
+            oos_sharpe=1.2,
+            oos_profit_factor=1.3,
+            is_active=True,
+        ),
+        "ICICIBANK": StockProfile(
+            tradingsymbol="ICICIBANK",
+            instrument_token=1270529,
+            parent_index="NIFTY BANK",
+            index_token=260105,
+            cluster_regime=ClusterRegime.TREND_MOMENTUM,
+            beta_5y=1.1,
+            adr_pct=1.25,
+            min_rvol_threshold=1.5,
+            atr_multiplier_sl=1.5,
+            atr_multiplier_tp=2.5,
+            oos_sharpe=1.4,
+            oos_profit_factor=1.6,
+            is_active=True,
+        ),
+    }
+    runner = LiveStrategyRunner(event_bus=bus, profiles=profiles)
+    runner.seed_daily_adr("LOWADR", 7.50)
+    runner.seed_daily_adr("ICICIBANK", 12.50)
+    runner.seed_opening_range("ICICIBANK", or_high=1195.0, or_low=1185.0)
+    runner.seed_index_ema_20("NIFTY BANK", 48000.0)
+    runner._latest_candles[("NIFTY BANK", Timeframe.M5)] = _candle(
+        "NIFTY BANK", Timeframe.M5, 10, 5, 48100.0, 48200.0, 48050.0, 48180.0, vwap=48100.0
+    )
+
+    # Sub-Rs.1,000 stock skipped
+    res_canbk = await runner.on_candle_close(
+        CandleCloseEvent(candle=_candle("CANBK", Timeframe.M5, 10, 5, 114.0, 116.0, 113.0, 115.5, vwap=114.0, atr_14=1.5))
+    )
+    assert res_canbk is None
+    assert any("below min Rs.1000.00" in log["reason"] for log in runner.funnel_logs if log["symbol"] == "CANBK")
+
+    # Stock >= Rs.1,000 but daily ADR < Rs.10 skipped
+    res_lowadr = await runner.on_candle_close(
+        CandleCloseEvent(candle=_candle("LOWADR", Timeframe.M5, 10, 5, 1100.0, 1103.0, 1099.0, 1102.0, vwap=1100.0, atr_14=1.2))
+    )
+    assert res_lowadr is None
+    assert any("Daily ADR Rs.7.50 below min Rs.10.00" in log["reason"] for log in runner.funnel_logs if log["symbol"] == "LOWADR")
+
+    # Stock >= Rs.1,000 with ADR = Rs.12.50 emits ADR-scaled SL (-Rs.2.00) & TP (+Rs.3.50)
+    sig_icici = await runner.on_candle_close(
+        CandleCloseEvent(candle=_candle("ICICIBANK", Timeframe.M5, 10, 5, 1192.0, 1202.0, 1191.0, 1200.0, vwap=1190.0, atr_14=4.0))
+    )
+    assert sig_icici is not None
+    assert sig_icici.stop_loss == 1198.0
+    assert sig_icici.target_price == 1203.5
+
+    # 4. Nifty50Scalper enforces min ADR >= Rs.10 with clear funnel log
+    monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
+    scalper = Nifty50Scalper(event_bus=bus, sentinel_orchestrator=_DummySentinel(), strategy_runner=runner)
+    scalper.seed_daily_adr("RELIANCE", 6.50)
+    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 10, 5, 2500.0, 2502.0, 2499.0, 2501.0, vwap=2500.0)))
+    assert any(
+        "M1 scalp skipped: Daily ADR Rs.6.50 below min Rs.10.00" in log["reason"]
+        for log in runner.funnel_logs
+        if log["symbol"] == "RELIANCE"
+    )

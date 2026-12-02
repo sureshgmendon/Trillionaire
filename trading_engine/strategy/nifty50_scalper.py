@@ -162,6 +162,7 @@ class Nifty50Scalper:
 
         self._latest_candles: Dict[Tuple[str, Timeframe], Candle] = {}
         self._latest_ticks: Dict[str, Tick] = {}
+        self._daily_adr_rupees: Dict[str, float] = {}
         self._m1_history: Dict[str, Deque[Candle]] = {}
         self._m1_ema20: Dict[str, float] = {}
         self._m1_ema20_prev: Dict[str, float] = {}
@@ -183,6 +184,27 @@ class Nifty50Scalper:
         buf.clear()
         for c in closes:
             buf.append(float(c))
+
+    def seed_daily_adr(self, symbol: str, adr_rupees: float) -> None:
+        """Seeds 14-day Average Daily Range (INR) for minimum daily swing verification."""
+        if adr_rupees > 0:
+            self._daily_adr_rupees[symbol] = round(float(adr_rupees), 2)
+
+    def _resolve_daily_adr_rupees(self, symbol: str, price: float, candle: Candle) -> float:
+        """Resolves daily ADR (INR) from seeded warmup, CandleAggregator, strategy profile, or M1 ATR."""
+        if symbol in self._daily_adr_rupees and self._daily_adr_rupees[symbol] > 0:
+            return self._daily_adr_rupees[symbol]
+        if self.candle_aggregator is not None and hasattr(self.candle_aggregator, "get_daily_adr_rupees"):
+            agg_adr = self.candle_aggregator.get_daily_adr_rupees(symbol)
+            if agg_adr and agg_adr > 0:
+                return float(agg_adr)
+        if self.strategy_runner is not None:
+            prof = getattr(self.strategy_runner, "profiles", {}).get(symbol)
+            if prof is not None and getattr(prof, "adr_pct", 0.0) > 0:
+                return round(price * (float(prof.adr_pct) / 100.0), 2)
+        if getattr(candle, "atr_14", 0.0) > 0:
+            return round(float(candle.atr_14) * 10.0, 2)
+        return 0.0
 
     async def on_tick(self, event: TickEvent) -> None:
         """Caches latest LTP per symbol."""
@@ -228,10 +250,6 @@ class Nifty50Scalper:
         if self.is_paused or sym not in NIFTY50_SYMBOLS:
             return
 
-        ltp = self._get_latest_price(sym, candle.close)
-        if ltp < MIN_SCALP_PRICE:
-            return
-
         if not is_within_scalp_window(bar_ts):
             return
 
@@ -239,6 +257,28 @@ class Nifty50Scalper:
             return
 
         self._increment_funnel_counter("candles_evaluated")
+
+        min_price = max(float(getattr(settings, "min_trade_price", 1000.0)), MIN_SCALP_PRICE)
+        ltp = self._get_latest_price(sym, candle.close)
+        if ltp < min_price:
+            await self._emit_funnel_log(
+                candle,
+                "EVAL",
+                False,
+                f"M1 scalp skipped: Price Rs.{ltp:.2f} below min Rs.{min_price:.2f}",
+            )
+            return
+
+        min_adr = float(getattr(settings, "min_daily_adr_rupees", 10.0))
+        daily_adr_rs = self._resolve_daily_adr_rupees(sym, ltp, candle)
+        if daily_adr_rs < min_adr:
+            await self._emit_funnel_log(
+                candle,
+                "EVAL",
+                False,
+                f"M1 scalp skipped: Daily ADR Rs.{daily_adr_rs:.2f} below min Rs.{min_adr:.2f}",
+            )
+            return
 
         if self._in_cooldown(sym, bar_ts):
             await self._emit_funnel_log(candle, "EVAL", False, "M1 scalp skipped: 15m symbol cooldown active")

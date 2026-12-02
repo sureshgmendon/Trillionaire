@@ -15,6 +15,7 @@ tiers:
     profit_lock_floor_pct: 0.6        # Floor guaranteed at +0.6% daily profit
     max_open_positions: 10            # Max concurrent main strategy positions
     max_mis_leverage: 4.5             # Up to 4.5x intraday MIS gross leverage across 15 slots
+    max_single_trade_notional: 250000.0  # Rs. 2,50,000 hard max single-trade notional cap
 
   TIER_1_MICRO:
     name: "Tier 1 - Micro Live Capital"

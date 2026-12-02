@@ -99,6 +99,9 @@ class UpdateSettingsRequest(BaseModel):
     active_capital_tier: Optional[str] = Field(default=None, description="Tier key in capital_tiers.yaml")
     allocated_capital: Optional[float] = Field(default=None, gt=0, description="Custom paper/live allocated capital override")
     risk_per_trade_pct: Optional[float] = Field(default=None, gt=0, le=10.0, description="Risk per trade percentage override")
+    min_trade_price: Optional[float] = Field(default=None, ge=0, description="Minimum share price (INR) allowed across all strategies")
+    min_daily_adr_rupees: Optional[float] = Field(default=None, ge=0, description="Minimum 14-day daily ADR / swing (INR) required per stock")
+    enable_profit_lock: Optional[bool] = Field(default=None, description="Enable +Rs.5,000 (+1.0%) Profit-Lock & +Rs.6,000 Bonus Ladder")
     enable_trend_strategy: Optional[bool] = Field(default=None, description="Enable TREND_MOMENTUM strategy")
     enable_mean_reversion_strategy: Optional[bool] = Field(default=None, description="Enable MEAN_REVERSION strategy")
     enable_rvol_breakout_strategy: Optional[bool] = Field(default=None, description="Enable HIGH_RVOL_BREAKOUT strategy")
@@ -160,6 +163,10 @@ async def get_runtime_settings(engine: TrillionaireEngine = Depends(get_engine))
         "active_capital_tier": engine.risk_gatekeeper.tier_name,
         "allocated_capital": engine.risk_gatekeeper.allocated_capital,
         "risk_per_trade_pct": engine.risk_gatekeeper.risk_per_trade_pct,
+        "min_trade_price": float(getattr(settings, "min_trade_price", 1000.0)),
+        "min_daily_adr_rupees": float(getattr(settings, "min_daily_adr_rupees", 10.0)),
+        "enable_profit_lock": bool(getattr(settings, "enable_profit_lock", True)),
+        "profit_lock_arm_pct": float(getattr(settings, "profit_lock_arm_pct", 0.01)),
         "token_expired": bool(getattr(engine.broker, "token_expired", False)),
         "available_capital_tiers": available_tiers,
         "enable_trend_strategy": bool(getattr(settings, "enable_trend_strategy", True)),
@@ -231,6 +238,8 @@ async def update_runtime_settings(
             engine.risk_gatekeeper.allocated_capital = float(updates["allocated_capital"])
         if "risk_per_trade_pct" in updates:
             engine.risk_gatekeeper.risk_per_trade_pct = float(updates["risk_per_trade_pct"])
+        if "enable_profit_lock" in updates:
+            engine.risk_gatekeeper.enable_profit_lock = updates["enable_profit_lock"] == "true"
 
         # 4. Update trading mode on engine if updated
         if "trading_mode" in updates:

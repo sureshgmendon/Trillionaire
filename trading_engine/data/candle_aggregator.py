@@ -96,6 +96,8 @@ class CandleAggregator:
         self.candle_history: Dict[Tuple[str, Timeframe], List[Candle]] = {}
         # symbol -> previous completed trading session Central Pivot Range {tc, pivot, bc}
         self._daily_cpr: Dict[str, Dict[str, float]] = {}
+        # symbol -> 14-day Average Daily Range (High - Low) in INR
+        self._daily_adr_rupees: Dict[str, float] = {}
 
         # Register EventBus subscribers
         self.bus.subscribe(TickEvent, self.on_tick_event)
@@ -180,7 +182,7 @@ class CandleAggregator:
                     continue
 
                 if "timestamp" in df.columns and "open" in df.columns:
-                    self._cache_cpr_from_rows(sym, df.tail(max(bars_count, 900)).to_dicts())
+                    self._cache_cpr_from_rows(sym, df.tail(max(bars_count, 5250)).to_dicts())
 
                 tail_df = df.tail(bars_count)
                 closes = tail_df["close"].to_numpy()
@@ -223,6 +225,7 @@ class CandleAggregator:
                     "ema_20": round(ema_20, 2),
                     "atr_14": round(atr_14, 2),
                     "prev_close": round(prev_c, 2),
+                    "adr_rupees": self._daily_adr_rupees.get(sym),
                     "bars_loaded": n,
                     "source": "parquet",
                 }
@@ -390,6 +393,7 @@ class CandleAggregator:
                 "ema_20": round(ema_20, 2),
                 "atr_14": round(atr_14, 2),
                 "prev_close": round(prev_c, 2),
+                "adr_rupees": self._daily_adr_rupees.get(sym),
                 "bars_loaded": n,
                 "source": "live_history",
             }
@@ -701,6 +705,18 @@ class CandleAggregator:
         today_ist = datetime.now(IST_TZ).date()
         prior_to_today = [d for d in dates if d < today_ist]
 
+        # Cache 14-day Average Daily Range (High - Low) in INR
+        adr_dates = prior_to_today[-14:] if prior_to_today else dates[-14:]
+        day_ranges = [
+            max(item[1] for item in by_date[d]) - min(item[2] for item in by_date[d])
+            for d in adr_dates
+            if by_date.get(d)
+        ]
+        if day_ranges:
+            avg_adr = round(sum(day_ranges) / len(day_ranges), 2)
+            if avg_adr > 0:
+                self._daily_adr_rupees[symbol] = avg_adr
+
         if today_ist in by_date and prior_to_today:
             target_date = prior_to_today[-1]
         elif prior_to_today and (today_ist - prior_to_today[-1]).days <= 4:
@@ -718,6 +734,10 @@ class CandleAggregator:
         cpr = self.compute_cpr_levels(prev_high, prev_low, prev_close)
         self._daily_cpr[symbol] = cpr
         return cpr
+
+    def get_daily_adr_rupees(self, symbol: str) -> Optional[float]:
+        """Returns cached 14-day Average Daily Range (INR) for an instrument if warmed up."""
+        return self._daily_adr_rupees.get(symbol)
 
     def get_daily_cpr(
         self,

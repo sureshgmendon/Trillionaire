@@ -631,6 +631,9 @@ class TrillionaireEngine:
                 if self.order_manager.closed_trades:
                     pnl_rehydrated = round(sum(t.realized_pnl for t in self.order_manager.closed_trades), 2)
                     self.risk_gatekeeper.realized_pnl = pnl_rehydrated
+                    if hasattr(self.risk_gatekeeper, "set_trade_stats"):
+                        wins = sum(1 for t in self.order_manager.closed_trades if t.realized_pnl > 0)
+                        self.risk_gatekeeper.set_trade_stats(wins, len(self.order_manager.closed_trades))
                 elif disk_state.get("realized_pnl") and self.risk_gatekeeper.realized_pnl == 0.0:
                     pnl_rehydrated = float(disk_state["realized_pnl"])
                     self.risk_gatekeeper.realized_pnl = pnl_rehydrated
@@ -883,10 +886,15 @@ class TrillionaireEngine:
             kite_client=kite_client,
             instrument_sync=self.instrument_sync,
         )
-        # Seed parent index EMA(20) and previous session closes into strategy runner
+        # Seed parent index EMA(20), previous session closes, and 14-day ADR into strategy runner & scalper
         for sym, metrics in warmed.items():
             if metrics.get("prev_close") and hasattr(self.strategy_runner, "seed_prev_close"):
                 self.strategy_runner.seed_prev_close(sym, float(metrics["prev_close"]))
+            if metrics.get("adr_rupees"):
+                if hasattr(self.strategy_runner, "seed_daily_adr"):
+                    self.strategy_runner.seed_daily_adr(sym, float(metrics["adr_rupees"]))
+                if hasattr(self.nifty50_scalper, "seed_daily_adr"):
+                    self.nifty50_scalper.seed_daily_adr(sym, float(metrics["adr_rupees"]))
             if "NIFTY" in sym:
                 self.strategy_runner.seed_index_ema_20(sym, metrics.get("ema_20", 0.0))
                 if "prev_close" in metrics:

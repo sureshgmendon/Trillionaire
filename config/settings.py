@@ -75,8 +75,24 @@ class Settings(BaseSettings):
     no_entry_after: str = Field(default="14:30", description="Latest time (IST HH:MM) for new entries")
     force_square_off: str = Field(default="15:10", description="Mandatory time (IST HH:MM) to square off all MIS")
     enable_profit_lock: bool = Field(
-        default=False,
-        description="Enable intraday profit-locking trailing floor (+1.2% trigger / +0.6% floor)",
+        default=True,
+        description="Enable intraday +1.0% (+Rs.5,000) profit-lock & Strong-Day +Rs.6,000 Bonus Ladder",
+    )
+    profit_lock_arm_pct: float = Field(
+        default=0.01,
+        description="Daily net MTM fraction to arm Profit-Lock (0.01 = +1.0% / +Rs.5,000 on Rs.5L)",
+    )
+    min_trade_price: float = Field(
+        default=1000.0,
+        description="Minimum stock share price (INR) allowed across all trading strategies",
+    )
+    min_daily_adr_rupees: float = Field(
+        default=10.0,
+        description="Minimum 14-day Average Daily Range / swing (INR) required per stock",
+    )
+    max_single_trade_notional: float = Field(
+        default=250000.0,
+        description="Maximum single-trade notional exposure cap (INR) on TIER_0_PAPER",
     )
     disable_daily_loss_limit_in_paper: bool = Field(
         default=True,

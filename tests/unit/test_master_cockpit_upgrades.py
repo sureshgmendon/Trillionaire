@@ -597,14 +597,16 @@ async def test_closed_trade_preserves_initial_sl_after_breakeven():
 
 
 @pytest.mark.asyncio
-async def test_profit_pullback_does_not_flatten_when_profit_lock_disabled():
+async def test_profit_pullback_does_not_flatten_when_profit_lock_disabled(monkeypatch):
     """
-    Verifies settings.enable_profit_lock defaults to False and profit pullbacks do NOT
-    trigger PROFIT_LOCK_FLOOR_REACHED / FLATTEN_ALL, while -1.5% loss kill-switch and 15:10 square-off remain active.
+    Verifies settings.enable_profit_lock defaults to True (+Rs.5,000 Profit-Lock),
+    and when explicitly disabled, pullbacks do NOT trigger PROFIT_LOCK_FLOOR_REACHED / FLATTEN_ALL,
+    while -1.5% loss kill-switch and 15:10 square-off remain active.
     """
     from shared.schemas import Position
 
-    assert settings.enable_profit_lock is False
+    assert settings.enable_profit_lock is True
+    monkeypatch.setattr(settings, "enable_profit_lock", False)
 
     bus = EventBus()
     flatten_calls: list[str] = []
@@ -616,6 +618,7 @@ async def test_profit_pullback_does_not_flatten_when_profit_lock_disabled():
         event_bus=bus,
         allocated_capital=100000.0,
         flatten_handler=mock_flatten,
+        enable_profit_lock=False,
     )
     assert risk_guard.enable_profit_lock is False
 
@@ -702,6 +705,165 @@ async def test_profit_pullback_does_not_flatten_when_profit_lock_disabled():
     )
     assert risk_guard.kill_switch_active is True
     assert flatten_calls == ["DAILY_LOSS_KILL_SWITCH_TRIPPED"]
+
+
+@pytest.mark.asyncio
+async def test_profit_lock_5k_and_6k_strong_day_bonus_ladder():
+    """
+    Verifies +Rs.5,000 (+1.0%) Profit-Lock & Strong-Day +Rs.6,000 Bonus Ladder:
+    - Before 11:30 IST with win rate >= 60%, reaching +Rs.5,000 does NOT flatten; builds +Rs.1,000 buffer to +Rs.6,000
+    - Crossing +Rs.6,000 enables 0.5x half-size positions up to +Rs.7,500 with hard +Rs.5,000 guaranteed floor
+    - Touching +Rs.5,000 (or pulling back Rs.1,000 / 0.20% below peak) immediately flattens and locks the day
+    - Normal/slower days (>= 11:30 IST or < 60% WR) arm tight +Rs.4,500 (0.90%) trailing floor immediately
+    """
+    from shared.schemas import Position, Signal
+
+    bus = EventBus()
+    flatten_calls: list[str] = []
+
+    async def mock_flatten(reason: str):
+        flatten_calls.append(reason)
+
+    risk_guard = PortfolioRiskGatekeeper(
+        event_bus=bus,
+        tier_name="TIER_0_PAPER",
+        allocated_capital=500000.0,
+        max_open_positions=10,
+        max_mis_leverage=4.5,
+        flatten_handler=mock_flatten,
+        enable_profit_lock=True,
+    )
+    assert risk_guard.profit_lock_arm_pct == 0.01
+
+    # Complete 3 trades with 2 winners = 66.7% win rate (>= 60%) and +Rs.4,000 realized
+    risk_guard.set_trade_stats(winning_trades=2, completed_trades=3)
+    risk_guard.realized_daily_pnl = 4000.0
+
+    # Open position (100 shares @ 2000) carrying unrealized PnL toward +Rs.5,200 MTM
+    risk_guard.register_position(
+        Position(
+            tradingsymbol="TCS",
+            side=Side.BUY,
+            quantity=100,
+            average_entry_price=2000.0,
+            ltp=2000.0,
+            stop_loss=1996.0,
+            target_price=2008.0,
+            strategy_name="TREND_MOMENTUM",
+            entry_time=datetime(2026, 12, 2, 9, 45, tzinfo=IST_TZ),
+        )
+    )
+
+    # 1. Reaches +Rs.5,200 at 10:45 IST (< 11:30, 66.7% WR) -> arms buffer mode, does NOT flatten!
+    await risk_guard.process_tick(
+        Tick(
+            instrument_token=2953217,
+            tradingsymbol="TCS",
+            timestamp_ist=datetime(2026, 12, 2, 10, 45, tzinfo=IST_TZ),
+            ltp=2012.0,
+            volume=50000,
+            bid=2011.9,
+            ask=2012.1,
+        )
+    )
+    assert risk_guard.profit_lock_armed is True
+    assert risk_guard.bonus_ladder_mode == "BUILDING_BUFFER"
+    assert risk_guard.bonus_half_size_active is False
+    assert flatten_calls == []
+
+    # 2. Builds +Rs.1,000 buffer to +Rs.6,100 at 11:00 IST -> upgrades to 0.5x half-size bonus mode!
+    await risk_guard.process_tick(
+        Tick(
+            instrument_token=2953217,
+            tradingsymbol="TCS",
+            timestamp_ist=datetime(2026, 12, 2, 11, 0, tzinfo=IST_TZ),
+            ltp=2021.0,
+            volume=60000,
+            bid=2020.9,
+            ask=2021.1,
+        )
+    )
+    assert risk_guard.bonus_ladder_mode == "BONUS_HALF_SIZE"
+    assert risk_guard.bonus_half_size_active is True
+    assert risk_guard.active_profit_floor_inr == 5100.0  # max(5000, 6100 - 1000)
+
+    sig_bonus = Signal(
+        signal_id="sig-bonus-half",
+        tradingsymbol="INFY",
+        parent_index="NIFTY IT",
+        side=Side.BUY,
+        entry_price=1500.0,
+        stop_loss=1495.0,  # risk/share = Rs.5 -> normal 500 shares capped to 150k=100; 0.5x caps notional at 112.5k = 75 shares
+        target_price=1508.0,
+        confidence=0.85,
+        strategy_name="TREND_MOMENTUM",
+        generated_at_ist=datetime(2026, 12, 2, 11, 5, tzinfo=IST_TZ),
+    )
+    half_qty = risk_guard.calculate_position_size(sig_bonus)
+    assert half_qty > 0
+    assert half_qty * 1500.0 <= 125000.0
+
+    # 3. Pulls back to +Rs.5,000 -> hard guaranteed floor triggers FLATTEN_ALL and locks day
+    await risk_guard.process_tick(
+        Tick(
+            instrument_token=2953217,
+            tradingsymbol="TCS",
+            timestamp_ist=datetime(2026, 12, 2, 11, 10, tzinfo=IST_TZ),
+            ltp=2010.0,
+            volume=70000,
+            bid=2009.9,
+            ask=2010.1,
+        )
+    )
+    assert risk_guard.profit_lock_floor_hit is True
+    assert flatten_calls == ["PROFIT_LOCK_FLOOR_REACHED"]
+    assert risk_guard.calculate_position_size(sig_bonus) == 0
+
+    # 4. Normal / slower day (>= 11:30 IST): reaches +Rs.5,100 at 12:15 IST -> tight +Rs.4,500 floor
+    risk_guard.reset_daily_state(trade_date=date(2026, 12, 3))
+    flatten_calls.clear()
+    risk_guard.set_trade_stats(winning_trades=1, completed_trades=2)  # 50% WR (< 60%)
+    risk_guard.realized_daily_pnl = 4000.0
+    risk_guard.register_position(
+        Position(
+            tradingsymbol="TCS",
+            side=Side.BUY,
+            quantity=100,
+            average_entry_price=2000.0,
+            ltp=2000.0,
+            stop_loss=1996.0,
+            target_price=2008.0,
+            strategy_name="TREND_MOMENTUM",
+            entry_time=datetime(2026, 12, 3, 11, 45, tzinfo=IST_TZ),
+        )
+    )
+    await risk_guard.process_tick(
+        Tick(
+            instrument_token=2953217,
+            tradingsymbol="TCS",
+            timestamp_ist=datetime(2026, 12, 3, 12, 15, tzinfo=IST_TZ),
+            ltp=2011.0,  # +Rs.5,100
+            volume=50000,
+            bid=2010.9,
+            ask=2011.1,
+        )
+    )
+    assert risk_guard.bonus_ladder_mode == "NORMAL_TRAILING"
+    assert risk_guard.active_profit_floor_inr == 4500.0
+
+    await risk_guard.process_tick(
+        Tick(
+            instrument_token=2953217,
+            tradingsymbol="TCS",
+            timestamp_ist=datetime(2026, 12, 3, 12, 25, tzinfo=IST_TZ),
+            ltp=2005.0,  # +Rs.4,500 -> hits tight floor immediately
+            volume=55000,
+            bid=2004.9,
+            ask=2005.1,
+        )
+    )
+    assert risk_guard.profit_lock_floor_hit is True
+    assert flatten_calls == ["PROFIT_LOCK_FLOOR_REACHED"]
 
 
 

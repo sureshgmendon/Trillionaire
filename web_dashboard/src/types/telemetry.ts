@@ -288,6 +288,10 @@ export interface RuntimeSettings {
   active_capital_tier: string;
   allocated_capital: number;
   risk_per_trade_pct?: number;
+  min_trade_price?: number;
+  min_daily_adr_rupees?: number;
+  enable_profit_lock?: boolean;
+  profit_lock_arm_pct?: number;
   token_expired?: boolean;
   available_capital_tiers: string[];
   enable_trend_strategy?: boolean;
@@ -320,6 +324,9 @@ export interface UpdateSettingsPayload {
   active_capital_tier?: string;
   allocated_capital?: number;
   risk_per_trade_pct?: number;
+  min_trade_price?: number;
+  min_daily_adr_rupees?: number;
+  enable_profit_lock?: boolean;
   enable_trend_strategy?: boolean;
   enable_mean_reversion_strategy?: boolean;
   enable_rvol_breakout_strategy?: boolean;

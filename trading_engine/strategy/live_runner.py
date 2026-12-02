@@ -43,6 +43,41 @@ STOCK_PROFILES_DEFAULT_PATH = (
 )
 
 
+def compute_adr_scaled_sl_tp(
+    entry_price: float,
+    side: Side,
+    adr_rupees: float,
+) -> Tuple[float, float, float, float]:
+    """
+    Scales stop-loss and target smoothly to each stock's daily breathing room (ADR):
+    - Rs.10-Rs.15 ADR movers -> +Rs.3.00 to +Rs.4.00 target with -Rs.2.00 stop
+    - Rs.15-Rs.25 ADR movers -> +Rs.4.00 to +Rs.7.00 target with -Rs.2.00 to -Rs.4.00 stop
+    - Rs.25+ ADR movers     -> +Rs.7.00 to +Rs.10.00 target with -Rs.4.00 to -Rs.5.00 stop
+    Returns (stop_loss_price, target_price, sl_rupees, tp_rupees).
+    """
+    adr = max(10.0, float(adr_rupees or 10.0))
+    if adr <= 15.0:
+        w = max(0.0, min(1.0, (adr - 10.0) / 5.0))
+        sl_dist = 2.0
+        tp_dist = round(3.0 + w * 1.0, 2)
+    elif adr < 25.0:
+        w = (adr - 15.0) / 10.0
+        sl_dist = round(2.0 + w * 2.0, 2)
+        tp_dist = round(4.0 + w * 3.0, 2)
+    else:
+        w = min(1.0, (adr - 25.0) / 25.0)
+        sl_dist = round(4.0 + w * 1.0, 2)
+        tp_dist = round(7.0 + w * 3.0, 2)
+
+    if side == Side.BUY:
+        sl = max(0.05, round(entry_price - sl_dist, 2))
+        tp = round(entry_price + tp_dist, 2)
+    else:
+        sl = round(entry_price + sl_dist, 2)
+        tp = max(0.05, round(entry_price - tp_dist, 2))
+    return sl, tp, sl_dist, tp_dist
+
+
 class LiveStrategyRunner:
     """Real-time strategy runner consuming M5 candle events and generating trade signals."""
 
@@ -79,6 +114,7 @@ class LiveStrategyRunner:
         self._opening_ranges: Dict[str, Tuple[float, float]] = {}
         # Previous session closes & per-session opens for MORNING_GAP_FILL
         self._prev_closes: Dict[str, float] = {}
+        self._daily_adr_rupees: Dict[str, float] = {}
         self._session_opens: Dict[Tuple[str, date], float] = {}
         self._gap_fill_triggered: set[Tuple[str, date]] = set()
         # CPR levels: symbol -> (cpr_bottom, cpr_top)
@@ -163,6 +199,27 @@ class LiveStrategyRunner:
         """Seeds previous trading session close price for overnight gap evaluation."""
         if prev_close > 0:
             self._prev_closes[symbol] = round(float(prev_close), 2)
+
+    def seed_daily_adr(self, symbol: str, adr_rupees: float) -> None:
+        """Seeds 14-day Average Daily Range in INR for minimum swing gating and target scaling."""
+        if adr_rupees > 0:
+            self._daily_adr_rupees[symbol] = round(float(adr_rupees), 2)
+
+    def _resolve_daily_adr_rupees(
+        self,
+        symbol: str,
+        price: float,
+        profile: Optional[StockProfile] = None,
+        candle: Optional[Candle] = None,
+    ) -> float:
+        """Resolves daily ADR (INR) from seeded 14-day warmup, StockProfile.adr_pct, or M5 ATR."""
+        if symbol in self._daily_adr_rupees and self._daily_adr_rupees[symbol] > 0:
+            return self._daily_adr_rupees[symbol]
+        if profile is not None and getattr(profile, "adr_pct", 0.0) > 0:
+            return round(price * (float(profile.adr_pct) / 100.0), 2)
+        if candle is not None and getattr(candle, "atr_14", 0.0) > 0:
+            return round(float(candle.atr_14) * 4.5, 2)
+        return 0.0
 
     def seed_index_ema_20(self, index_symbol: str, ema_20: float) -> None:
         """Seeds or overrides parent sector index EMA(20)."""
@@ -278,6 +335,22 @@ class LiveStrategyRunner:
 
         # Track evaluated candles in signal funnel
         self.funnel_metrics["candles_evaluated"] += 1
+
+        # Minimum Stock Price (Rs.1,000+) & Minimum 14-Day Daily ADR (Rs.10+) Filters
+        min_price = float(getattr(settings, "min_trade_price", 1000.0))
+        if float(candle.close) < min_price:
+            skip_msg = f"Skipped: Price Rs.{candle.close:.2f} below min Rs.{min_price:.2f}"
+            logger.debug(f"[PRICE FILTER] {sym} {skip_msg}")
+            await self._record_funnel_log(candle, profile, "EVAL", False, skip_msg)
+            return None
+
+        min_adr = float(getattr(settings, "min_daily_adr_rupees", 10.0))
+        daily_adr_rs = self._resolve_daily_adr_rupees(sym, float(candle.close), profile, candle)
+        if daily_adr_rs < min_adr:
+            skip_msg = f"Skipped: Daily ADR Rs.{daily_adr_rs:.2f} below min Rs.{min_adr:.2f}"
+            logger.debug(f"[ADR FILTER] {sym} {skip_msg}")
+            await self._record_funnel_log(candle, profile, "EVAL", False, skip_msg)
+            return None
 
         # Strategy Regime Toggles (persisted in Settings & Keys)
         if profile.cluster_regime == ClusterRegime.TREND_MOMENTUM and not getattr(settings, "enable_trend_strategy", True):
@@ -463,6 +536,18 @@ class LiveStrategyRunner:
         self._prev_candles[sym] = stock_bar
 
         if signal is not None:
+            # Scale SL/TP cleanly to each stock's daily breathing room (ADR: +Rs.3-4 -> +Rs.7-10)
+            scaled_sl, scaled_tp, sl_dist, tp_dist = compute_adr_scaled_sl_tp(
+                entry_price=signal.entry_price,
+                side=signal.side,
+                adr_rupees=daily_adr_rs,
+            )
+            signal.stop_loss = scaled_sl
+            signal.target_price = scaled_tp
+            signal.metadata["adr_rupees"] = daily_adr_rs
+            signal.metadata["adr_sl_dist"] = sl_dist
+            signal.metadata["adr_tp_dist"] = tp_dist
+
             # Choppy-Lunch Volume Filter: Keep scanning 100 stocks, require RVOL >= 2.0 for new entries in 11:45-13:15 IST
             bar_ist = (
                 candle.timestamp_ist.astimezone(IST_TZ)

@@ -56,8 +56,11 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
   const [tradingMode, setTradingMode] = useState<TradingMode>("PAPER");
   const [dataFeeder, setDataFeeder] = useState<DataFeederType>("ZERODHA_KITE");
   const [capitalTier, setCapitalTier] = useState<string>("TIER_0_PAPER");
-  const [allocatedCapital, setAllocatedCapital] = useState<string>("100000");
+  const [allocatedCapital, setAllocatedCapital] = useState<string>("500000");
   const [riskPerTradePct, setRiskPerTradePct] = useState<string>("0.5");
+  const [minTradePrice, setMinTradePrice] = useState<string>("1000");
+  const [minDailyAdrRupees, setMinDailyAdrRupees] = useState<string>("10");
+  const [enableProfitLock, setEnableProfitLock] = useState(true);
   const [kiteApiKey, setKiteApiKey] = useState("");
   const [kiteApiSecret, setKiteApiSecret] = useState("");
   const [kiteUserId, setKiteUserId] = useState("");
@@ -108,6 +111,9 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           setCapitalTier(data.active_capital_tier);
           setAllocatedCapital(String(data.allocated_capital ?? 500000));
           setRiskPerTradePct(String(data.risk_per_trade_pct ?? 0.5));
+          setMinTradePrice(String(data.min_trade_price ?? 1000));
+          setMinDailyAdrRupees(String(data.min_daily_adr_rupees ?? 10));
+          setEnableProfitLock(data.enable_profit_lock ?? true);
           setKiteUserId(data.kite_user_id || "");
           setEnableTrendStrategy(data.enable_trend_strategy ?? true);
           setEnableMeanReversionStrategy(data.enable_mean_reversion_strategy ?? true);
@@ -148,6 +154,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
       trading_mode: tradingMode,
       data_feeder: dataFeeder,
       active_capital_tier: capitalTier,
+      enable_profit_lock: enableProfitLock,
       enable_trend_strategy: enableTrendStrategy,
       enable_mean_reversion_strategy: enableMeanReversionStrategy,
       enable_rvol_breakout_strategy: enableRvolBreakoutStrategy,
@@ -168,6 +175,14 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
     const parsedRiskPct = parseFloat(riskPerTradePct);
     if (!Number.isNaN(parsedRiskPct) && parsedRiskPct > 0) {
       payload.risk_per_trade_pct = parsedRiskPct;
+    }
+    const parsedMinPrice = parseFloat(minTradePrice);
+    if (!Number.isNaN(parsedMinPrice) && parsedMinPrice >= 0) {
+      payload.min_trade_price = parsedMinPrice;
+    }
+    const parsedMinAdr = parseFloat(minDailyAdrRupees);
+    if (!Number.isNaN(parsedMinAdr) && parsedMinAdr >= 0) {
+      payload.min_daily_adr_rupees = parsedMinAdr;
     }
 
     if (kiteApiKey.trim()) payload.kite_api_key = kiteApiKey.trim();
@@ -397,6 +412,32 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                           className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
                         />
                       </div>
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-cockpit-muted uppercase mb-1">
+                          Min Stock Price (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="50"
+                          value={minTradePrice}
+                          onChange={(e) => setMinTradePrice(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
+                        />
+                      </div>
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-cockpit-muted uppercase mb-1">
+                          Min Daily Swing / ADR (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={minDailyAdrRupees}
+                          onChange={(e) => setMinDailyAdrRupees(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
+                        />
+                      </div>
                     </div>
                   </div>
 
@@ -438,6 +479,13 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                     {/* 7 Interactive ON/OFF Toggles with 1-line plain-English descriptions */}
                     <div className="space-y-2">
                       {[
+                        {
+                          key: "enable_profit_lock",
+                          label: "+₹5,000 (+1.0%) Profit-Lock & +₹6,000 Bonus Ladder",
+                          desc: "Arms at +₹5,000 (+1.0%). Before 11:30 IST with >=60% win rate, builds a +₹1,000 buffer to +₹6,000 then trades 0.5x size up to +₹7,500 while guarding a hard +₹5,000 floor; slower days lock a +₹4,500 trailing floor.",
+                          val: enableProfitLock,
+                          setter: setEnableProfitLock,
+                        },
                         {
                           key: "enable_trend_strategy",
                           label: "Trend Momentum Strategy",

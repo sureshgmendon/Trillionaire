@@ -297,6 +297,7 @@ async def test_lunch_volume_filter_and_strategy_toggles(monkeypatch):
     monkeypatch.setattr(settings, "enable_vision_filter", False)
     monkeypatch.setattr(settings, "enable_lunch_volume_filter", True)
     monkeypatch.setattr(settings, "enable_trend_strategy", True)
+    monkeypatch.setattr(settings, "min_trade_price", 500.0)
     monkeypatch.setattr(settings, "entry_start_time_ist", "09:25")
 
     profile = StockProfile(

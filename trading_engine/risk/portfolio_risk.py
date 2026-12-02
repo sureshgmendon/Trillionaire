@@ -41,6 +41,8 @@ class PortfolioRiskGatekeeper:
         max_open_positions: Optional[int] = None,
         max_mis_leverage: Optional[float] = None,
         max_scalp_positions: Optional[int] = None,
+        max_single_trade_notional: Optional[float] = None,
+        profit_lock_arm_pct: Optional[float] = None,
         scalp_risk_pct: float = 0.002,
         flatten_handler: Optional[FlattenCallback] = None,
         enable_profit_lock: Optional[bool] = None,
@@ -50,6 +52,9 @@ class PortfolioRiskGatekeeper:
         self.bus = event_bus or bus
         self.flatten_handler = flatten_handler
         self._explicit_enable_profit_lock = enable_profit_lock
+        self._custom_profit_lock_thresholds = (
+            profit_lock_trigger_pct is not None or profit_lock_floor_pct is not None
+        )
         self.trading_mode = trading_mode
         self._explicit_disable_loss_in_paper = disable_daily_loss_limit_in_paper
 
@@ -88,6 +93,19 @@ class PortfolioRiskGatekeeper:
         self.max_scalp_positions: int = (
             max_scalp_positions if max_scalp_positions is not None else int(getattr(settings, "max_scalp_positions", 5))
         )
+        self.max_single_trade_notional: float = float(
+            max_single_trade_notional
+            if max_single_trade_notional is not None
+            else tier_config.get(
+                "max_single_trade_notional",
+                getattr(settings, "max_single_trade_notional", 250000.0),
+            )
+        )
+        self.profit_lock_arm_pct: float = float(
+            profit_lock_arm_pct
+            if profit_lock_arm_pct is not None
+            else getattr(settings, "profit_lock_arm_pct", 0.01)
+        )
         self.scalp_risk_pct: float = scalp_risk_pct
 
         # Active portfolio state
@@ -99,6 +117,12 @@ class PortfolioRiskGatekeeper:
         self.force_square_off_done: bool = False
         self.current_trade_date: Optional[date] = None
         self.circuit_breaker_reason: Optional[str] = None
+        self.completed_trades_count: int = 0
+        self.winning_trades_count: int = 0
+        self.peak_daily_mtm: float = 0.0
+        self.bonus_ladder_mode: str = "INACTIVE"
+        self.active_profit_floor_inr: Optional[float] = None
+        self.bonus_half_size_active: bool = False
 
         # Track risk alert history
         self.risk_alerts: List[RiskAlertEvent] = []
@@ -143,6 +167,9 @@ class PortfolioRiskGatekeeper:
         self.profit_lock_floor_pct = float(tier_config.get("profit_lock_floor_pct", 0.6))
         self.max_open_positions = int(tier_config.get("max_open_positions", 10))
         self.max_mis_leverage = float(tier_config.get("max_mis_leverage", 4.5 if tier_name == "TIER_0_PAPER" else 3.0))
+        self.max_single_trade_notional = float(
+            tier_config.get("max_single_trade_notional", getattr(settings, "max_single_trade_notional", 250000.0))
+        )
         logger.info(
             f"[RISK TIER UPDATED] Switched to {tier_name}: Capital=Rs.{self.allocated_capital:,.2f}, "
             f"Risk/Trade={self.risk_per_trade_pct}%, MaxPositions={self.max_open_positions}"
@@ -162,6 +189,12 @@ class PortfolioRiskGatekeeper:
         self.profit_lock_floor_hit = False
         self.force_square_off_done = False
         self.circuit_breaker_reason = None
+        self.completed_trades_count = 0
+        self.winning_trades_count = 0
+        self.peak_daily_mtm = 0.0
+        self.bonus_ladder_mode = "INACTIVE"
+        self.active_profit_floor_inr = None
+        self.bonus_half_size_active = False
         self.current_trade_date = trade_date or datetime.now(IST_TZ).date()
         logger.info(f"PortfolioRiskGatekeeper reset for trade date: {self.current_trade_date}")
 
@@ -187,11 +220,23 @@ class PortfolioRiskGatekeeper:
         """Whether intraday profit-lock trailing floor liquidation is enabled."""
         if self._explicit_enable_profit_lock is not None:
             return bool(self._explicit_enable_profit_lock)
-        return bool(getattr(settings, "enable_profit_lock", False))
+        return bool(getattr(settings, "enable_profit_lock", True))
 
     @enable_profit_lock.setter
     def enable_profit_lock(self, value: Optional[bool]) -> None:
         self._explicit_enable_profit_lock = value
+
+    @property
+    def win_rate_pct(self) -> float:
+        """Completed intraday trade win rate percentage."""
+        if self.completed_trades_count <= 0:
+            return 0.0
+        return (self.winning_trades_count / self.completed_trades_count) * 100.0
+
+    def set_trade_stats(self, winning_trades: int, completed_trades: int) -> None:
+        """Sets completed trade win-rate counters (e.g. after rehydration or closed trade sync)."""
+        self.completed_trades_count = max(0, int(completed_trades))
+        self.winning_trades_count = max(0, min(int(winning_trades), self.completed_trades_count))
 
     @property
     def disable_daily_loss_limit_in_paper(self) -> bool:
@@ -208,9 +253,13 @@ class PortfolioRiskGatekeeper:
         """Removes an active position and updates realized daily PnL."""
         pos = self.open_positions.pop(symbol, None)
         self.realized_daily_pnl = round(self.realized_daily_pnl + realized_pnl, 2)
+        self.completed_trades_count += 1
+        if realized_pnl > 0:
+            self.winning_trades_count += 1
         logger.info(
             f"[POSITION CLOSED] {symbol} realized PnL: Rs.{realized_pnl:,.2f} | "
-            f"Cumulative Realized: Rs.{self.realized_daily_pnl:,.2f}"
+            f"Cumulative Realized: Rs.{self.realized_daily_pnl:,.2f} "
+            f"(WinRate={self.win_rate_pct:.1f}% [{self.winning_trades_count}/{self.completed_trades_count}])"
         )
         return pos
 
@@ -308,10 +357,11 @@ class PortfolioRiskGatekeeper:
             )
             return 0
 
+        ladder_mult = 0.5 if self.bonus_half_size_active else 1.0
         if is_scalp:
-            capital_at_risk = self.allocated_capital * self.scalp_risk_pct * sentinel_multiplier
+            capital_at_risk = self.allocated_capital * self.scalp_risk_pct * sentinel_multiplier * ladder_mult
         else:
-            capital_at_risk = self.allocated_capital * (self.risk_per_trade_pct / 100.0) * sentinel_multiplier
+            capital_at_risk = self.allocated_capital * (self.risk_per_trade_pct / 100.0) * sentinel_multiplier * ladder_mult
         target_shares = int(capital_at_risk // risk_per_share)
         if target_shares <= 0:
             logger.info(
@@ -319,7 +369,7 @@ class PortfolioRiskGatekeeper:
             )
             return 0
 
-        # 5. Sizing by Maximum Gross MIS Leverage & Per-Slot Notional Cap across 15 slots (10 Main + 5 Scalp)
+        # 5. Sizing by Maximum Gross MIS Leverage, Single-Trade Notional Cap, & 15-Slot Per-Slot Allocation
         max_allowed_exposure = self.allocated_capital * self.max_mis_leverage
         total_slot_capacity = max(1, self.max_open_positions + self.max_scalp_positions)
 
@@ -333,6 +383,8 @@ class PortfolioRiskGatekeeper:
             bucket_positions = scalp_positions if is_scalp else main_positions
             current_exposure = sum(pos.quantity * pos.ltp for pos in bucket_positions.values())
             available_exposure = max(0.0, max_allowed_exposure - current_exposure)
+
+        available_exposure = min(available_exposure, self.max_single_trade_notional * ladder_mult)
 
         if available_exposure <= 0.0:
             logger.warning(
@@ -406,40 +458,143 @@ class PortfolioRiskGatekeeper:
             await self._trigger_flatten("DAILY_LOSS_KILL_SWITCH_TRIPPED")
             return
 
-        # 3. Profit-Locking Trailing Floor (+1.2% trigger, +0.6% floor) — opt-in only
+        # 3. Profit-Locking Trailing Floor & Strong-Day +Rs.6,000 Bonus Ladder
         if self.enable_profit_lock:
-            trigger_inr = self.allocated_capital * (self.profit_lock_trigger_pct / 100.0)
-            floor_inr = self.allocated_capital * (self.profit_lock_floor_pct / 100.0)
+            if self._custom_profit_lock_thresholds:
+                trigger_inr = self.allocated_capital * (self.profit_lock_trigger_pct / 100.0)
+                floor_inr = self.allocated_capital * (self.profit_lock_floor_pct / 100.0)
 
-            if not self.profit_lock_armed and total_daily_mtm >= trigger_inr:
-                self.profit_lock_armed = True
-                msg = f"Profit lock floor armed at +0.6% (MTM reached Rs.{total_daily_mtm:,.2f} >= Rs.{trigger_inr:,.2f})"
-                logger.info(f"[PROFIT LOCK] {msg}")
-                alert = RiskAlertEvent(
-                    symbol="ALL",
-                    level="INFO",
-                    message=msg,
-                    timestamp_ist=now_dt,
-                )
-                self.risk_alerts.append(alert)
-                await self.bus.publish(alert)
+                if not self.profit_lock_armed and total_daily_mtm >= trigger_inr:
+                    self.profit_lock_armed = True
+                    self.active_profit_floor_inr = floor_inr
+                    msg = f"Profit lock floor armed at +{self.profit_lock_floor_pct}% (MTM reached Rs.{total_daily_mtm:,.2f} >= Rs.{trigger_inr:,.2f})"
+                    logger.info(f"[PROFIT LOCK] {msg}")
+                    alert = RiskAlertEvent(
+                        symbol="ALL",
+                        level="INFO",
+                        message=msg,
+                        timestamp_ist=now_dt,
+                    )
+                    self.risk_alerts.append(alert)
+                    await self.bus.publish(alert)
 
-            if self.profit_lock_armed and not self.profit_lock_floor_hit and total_daily_mtm <= floor_inr:
-                self.profit_lock_floor_hit = True
-                self.circuit_breaker_reason = (
-                    f"Daily profit retraced to floor: MTM Rs.{total_daily_mtm:,.2f} <= +{self.profit_lock_floor_pct}% (Rs.{floor_inr:,.2f})"
-                )
-                logger.warning(f"[PROFIT LOCK FLOOR] {self.circuit_breaker_reason}")
-                alert = RiskAlertEvent(
-                    symbol="ALL",
-                    level="CIRCUIT_BREAKER",
-                    message=self.circuit_breaker_reason,
-                    timestamp_ist=now_dt,
-                )
-                self.risk_alerts.append(alert)
-                await self.bus.publish(alert)
-                await self._trigger_flatten("PROFIT_LOCK_FLOOR_REACHED")
-                return
+                if self.profit_lock_armed and not self.profit_lock_floor_hit and total_daily_mtm <= floor_inr:
+                    self.profit_lock_floor_hit = True
+                    self.circuit_breaker_reason = (
+                        f"Daily profit retraced to floor: MTM Rs.{total_daily_mtm:,.2f} <= +{self.profit_lock_floor_pct}% (Rs.{floor_inr:,.2f})"
+                    )
+                    logger.warning(f"[PROFIT LOCK FLOOR] {self.circuit_breaker_reason}")
+                    alert = RiskAlertEvent(
+                        symbol="ALL",
+                        level="CIRCUIT_BREAKER",
+                        message=self.circuit_breaker_reason,
+                        timestamp_ist=now_dt,
+                    )
+                    self.risk_alerts.append(alert)
+                    await self.bus.publish(alert)
+                    await self._trigger_flatten("PROFIT_LOCK_FLOOR_REACHED")
+                    return
+            else:
+                self.peak_daily_mtm = max(self.peak_daily_mtm, total_daily_mtm)
+                arm_inr = round(self.allocated_capital * self.profit_lock_arm_pct, 2)
+                pullback_inr = round(max(1000.0, self.allocated_capital * 0.002), 2)
+                buffer_inr = round(arm_inr + pullback_inr, 2)  # +Rs.6,000 (+1.2%)
+                bonus_cap_inr = round(self.allocated_capital * (self.profit_lock_arm_pct + 0.005), 2)  # +Rs.7,500 (+1.5%)
+                tight_floor_inr = round(self.allocated_capital * max(0.0, self.profit_lock_arm_pct - 0.001), 2)  # +Rs.4,500 (+0.9%)
+
+                if not self.profit_lock_armed and total_daily_mtm >= arm_inr:
+                    self.profit_lock_armed = True
+                    is_strong_day = (
+                        now_dt.time() < time(11, 30)
+                        and self.completed_trades_count > 0
+                        and self.win_rate_pct >= 60.0
+                    )
+                    if is_strong_day:
+                        if total_daily_mtm >= buffer_inr:
+                            self.bonus_ladder_mode = "BONUS_HALF_SIZE"
+                            self.bonus_half_size_active = True
+                            self.active_profit_floor_inr = max(arm_inr, round(self.peak_daily_mtm - pullback_inr, 2))
+                            msg = (
+                                f"Strong-Day Bonus Ladder ACTIVE (0.5x half-size up to Rs.{bonus_cap_inr:,.0f}): "
+                                f"MTM Rs.{total_daily_mtm:,.2f} >= Rs.{buffer_inr:,.0f} | Hard floor Rs.{self.active_profit_floor_inr:,.0f}"
+                            )
+                        else:
+                            self.bonus_ladder_mode = "BUILDING_BUFFER"
+                            self.bonus_half_size_active = False
+                            self.active_profit_floor_inr = tight_floor_inr
+                            msg = (
+                                f"Strong-Day Profit-Lock armed before 11:30 (WR={self.win_rate_pct:.0f}%): "
+                                f"building +Rs.1,000 buffer to Rs.{buffer_inr:,.0f} (safety floor Rs.{tight_floor_inr:,.0f})"
+                            )
+                    else:
+                        self.bonus_ladder_mode = "NORMAL_TRAILING"
+                        self.bonus_half_size_active = False
+                        self.active_profit_floor_inr = max(tight_floor_inr, round(self.peak_daily_mtm - pullback_inr, 2))
+                        msg = (
+                            f"Normal-Day Profit-Lock armed at Rs.{self.active_profit_floor_inr:,.0f} "
+                            f"(MTM Rs.{total_daily_mtm:,.2f} >= Rs.{arm_inr:,.0f})"
+                        )
+                    logger.info(f"[PROFIT LOCK] {msg}")
+                    alert = RiskAlertEvent(symbol="ALL", level="INFO", message=msg, timestamp_ist=now_dt)
+                    self.risk_alerts.append(alert)
+                    await self.bus.publish(alert)
+
+                if self.profit_lock_armed and not self.profit_lock_floor_hit:
+                    if self.bonus_ladder_mode == "BUILDING_BUFFER" and total_daily_mtm >= buffer_inr:
+                        self.bonus_ladder_mode = "BONUS_HALF_SIZE"
+                        self.bonus_half_size_active = True
+                        self.active_profit_floor_inr = max(arm_inr, round(self.peak_daily_mtm - pullback_inr, 2))
+                        msg = (
+                            f"+Rs.6,000 Buffer Reached (MTM Rs.{total_daily_mtm:,.2f}): switched to 0.5x half-size "
+                            f"up to Rs.{bonus_cap_inr:,.0f} with guaranteed floor Rs.{self.active_profit_floor_inr:,.0f}"
+                        )
+                        logger.info(f"[PROFIT LOCK BONUS] {msg}")
+                        alert = RiskAlertEvent(symbol="ALL", level="INFO", message=msg, timestamp_ist=now_dt)
+                        self.risk_alerts.append(alert)
+                        await self.bus.publish(alert)
+
+                    if self.bonus_ladder_mode == "BONUS_HALF_SIZE":
+                        self.active_profit_floor_inr = max(arm_inr, round(self.peak_daily_mtm - pullback_inr, 2))
+                        if total_daily_mtm >= bonus_cap_inr:
+                            self.profit_lock_floor_hit = True
+                            self.bonus_ladder_mode = "FLOOR_HIT"
+                            self.bonus_half_size_active = False
+                            self.circuit_breaker_reason = (
+                                f"Strong-Day Bonus Target reached: MTM Rs.{total_daily_mtm:,.2f} >= Rs.{bonus_cap_inr:,.2f}"
+                            )
+                            logger.info(f"[PROFIT LOCK TARGET] {self.circuit_breaker_reason}")
+                            alert = RiskAlertEvent(
+                                symbol="ALL",
+                                level="CIRCUIT_BREAKER",
+                                message=self.circuit_breaker_reason,
+                                timestamp_ist=now_dt,
+                            )
+                            self.risk_alerts.append(alert)
+                            await self.bus.publish(alert)
+                            await self._trigger_flatten("PROFIT_LOCK_FLOOR_REACHED")
+                            return
+                    elif self.bonus_ladder_mode == "NORMAL_TRAILING":
+                        self.active_profit_floor_inr = max(tight_floor_inr, round(self.peak_daily_mtm - pullback_inr, 2))
+
+                    if self.active_profit_floor_inr is not None and total_daily_mtm <= self.active_profit_floor_inr:
+                        self.profit_lock_floor_hit = True
+                        self.bonus_ladder_mode = "FLOOR_HIT"
+                        self.bonus_half_size_active = False
+                        self.circuit_breaker_reason = (
+                            f"Profit-Lock Floor hit: MTM Rs.{total_daily_mtm:,.2f} <= Rs.{self.active_profit_floor_inr:,.2f} "
+                            f"(Peak Rs.{self.peak_daily_mtm:,.2f})"
+                        )
+                        logger.warning(f"[PROFIT LOCK FLOOR] {self.circuit_breaker_reason}")
+                        alert = RiskAlertEvent(
+                            symbol="ALL",
+                            level="CIRCUIT_BREAKER",
+                            message=self.circuit_breaker_reason,
+                            timestamp_ist=now_dt,
+                        )
+                        self.risk_alerts.append(alert)
+                        await self.bus.publish(alert)
+                        await self._trigger_flatten("PROFIT_LOCK_FLOOR_REACHED")
+                        return
 
         # 4. Mandatory 15:10 IST Auto-Square-Off
         t = now_dt.time()
