@@ -12,6 +12,7 @@ and real-time position monitoring:
 6. Live 1R Breakeven Trailing Stop Manager & Daily Session Persistence (Redis + Disk).
 """
 
+import asyncio
 from collections import deque
 from datetime import datetime
 import json
@@ -99,6 +100,10 @@ class OrderManager:
         self.closed_trades: List[ClosedTrade] = []
         # Symbols currently pending exit order execution (to prevent duplicate exits)
         self._exiting_symbols: set[str] = set()
+        # Atomic per-symbol duplicate entry locks & 15-min post-loss cooldown tracking
+        self._symbol_locks: Dict[str, asyncio.Lock] = {}
+        self._pending_entry_symbols: set[str] = set()
+        self._last_loss_exit_at: Dict[str, datetime] = {}
         # Live tick cache for price sanity validation
         self._latest_ticks: Dict[str, Tick] = {}
         # Active OCO exit legs: symbol -> {"sl_order_id": ..., "tp_order_id": ...}
@@ -259,74 +264,124 @@ class OrderManager:
         )
         return order
 
+    def _get_symbol_lock(self, symbol: str) -> asyncio.Lock:
+        lock = self._symbol_locks.get(symbol)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._symbol_locks[symbol] = lock
+        return lock
+
+    def has_active_or_pending_entry(self, symbol: str) -> bool:
+        """Returns True if symbol already has an open position or any active pending entry order."""
+        if symbol in self.open_positions or symbol in self._pending_entry_symbols:
+            return True
+        pending_statuses = (OrderStatus.PENDING_NEW, OrderStatus.OPEN, OrderStatus.TRIGGER_PENDING)
+        for o in self.orders.values():
+            if o.tradingsymbol == symbol and not o.is_exit and o.status in pending_statuses:
+                return True
+        return False
+
+    def is_in_post_loss_cooldown(
+        self,
+        symbol: str,
+        now_ts: Optional[datetime] = None,
+        cooldown_seconds: int = 900,
+    ) -> bool:
+        """Returns True when symbol closed a losing trade within the last 15 minutes."""
+        last_loss = self._last_loss_exit_at.get(symbol)
+        if last_loss is None:
+            return False
+        ref = now_ts or datetime.now(IST_TZ)
+        ref_ist = ref.astimezone(IST_TZ) if ref.tzinfo else ref.replace(tzinfo=IST_TZ)
+        loss_ist = last_loss.astimezone(IST_TZ) if last_loss.tzinfo else last_loss.replace(tzinfo=IST_TZ)
+        return (ref_ist - loss_ist).total_seconds() < cooldown_seconds
+
     async def submit_signal_order(self, signal: Signal, quantity: int) -> Optional[Order]:
         """
         Converts an approved strategy signal into an actionable marketable limit Order.
-        Initializes bracket stop loss and take profit targets, enforces rate limit and price sanity guard.
+        Enforces strict 1-position-per-symbol duplicate lock, 15m post-loss cooldown,
+        rate limit, and price sanity guard.
         """
         now_ist = datetime.now(IST_TZ)
         if quantity <= 0:
             logger.warning(f"Order rejected for {signal.tradingsymbol}: Quantity <= 0 ({quantity})")
             return None
 
-        # 1. Rate limiter check
-        self._check_rate_limit()
-
-        # 2. Marketable limit price determination
-        limit_price = self.calculate_marketable_limit_price(signal.side, signal.entry_price)
-        order_id = str(uuid.uuid4())
-        client_tag = f"tril_{order_id[:12]}"
-
-        order = Order(
-            order_id=order_id,
-            signal_id=signal.signal_id,
-            tradingsymbol=signal.tradingsymbol,
-            side=signal.side,
-            product="MIS",
-            order_type=OrderType.LIMIT,
-            quantity=quantity,
-            limit_price=limit_price,
-            sl_price=signal.stop_loss,
-            target_price=signal.target_price,
-            strategy_name=signal.strategy_name,
-            trade_group_id=order_id,
-            client_order_tag=client_tag,
-            status=OrderStatus.PENDING_NEW,
-            created_at_ist=now_ist,
-        )
-        self._entry_strategies[signal.tradingsymbol] = signal.strategy_name
-
-        # 3. Price Sanity Check (>5% deviation vs live symbol tick LTP)
-        sanity_err = self._validate_price_sanity(signal.tradingsymbol, limit_price)
-        if sanity_err:
-            return await self._record_rejection(order, sanity_err)
-
-        # 4. Cache bracket parameters
         sym = signal.tradingsymbol
-        self._bracket_sl[sym] = signal.stop_loss
-        self._bracket_tp[sym] = signal.target_price
-        self._initial_sl[sym] = signal.stop_loss
-        self._initial_tp[sym] = signal.target_price
-        self._initial_risk[sym] = abs(signal.entry_price - signal.stop_loss)
-        self._breakeven_advanced[sym] = False
-        self._tp_sl_lock_level.pop(sym, None)
+        async with self._get_symbol_lock(sym):
+            if self.has_active_or_pending_entry(sym):
+                logger.warning(
+                    f"[DUPLICATE LOCK] Blocked duplicate entry order for {sym}: active position or pending entry already exists"
+                )
+                return None
 
-        self.orders[order.order_id] = order
-        self._persist_order_to_redis(order)
-        self._notify_state_change()
-        logger.info(
-            f"[ORDER SUBMITTED] {order.tradingsymbol} {order.side.value} x {order.quantity} "
-            f"@ Marketable Limit Rs.{order.limit_price:.2f} (SL: {signal.stop_loss}, TP: {signal.target_price})"
-        )
+            if self.is_in_post_loss_cooldown(sym, signal.generated_at_ist or now_ist):
+                logger.warning(
+                    f"[COOLDOWN LOCK] Blocked re-entry for {sym}: 15-minute post-loss cooldown active"
+                )
+                return None
 
-        # 5. Dispatch to broker
-        try:
-            executed_order = await self.broker.submit_order(order)
-            return executed_order
-        except Exception as e:
-            if order.status != OrderStatus.REJECTED:
-                await self._record_rejection(order, str(e))
-            return order
+            self._pending_entry_symbols.add(sym)
+            try:
+                # 1. Rate limiter check
+                self._check_rate_limit()
+
+                # 2. Marketable limit price determination
+                limit_price = self.calculate_marketable_limit_price(signal.side, signal.entry_price)
+                order_id = str(uuid.uuid4())
+                client_tag = f"tril_{order_id[:12]}"
+
+                order = Order(
+                    order_id=order_id,
+                    signal_id=signal.signal_id,
+                    tradingsymbol=sym,
+                    side=signal.side,
+                    product="MIS",
+                    order_type=OrderType.LIMIT,
+                    quantity=quantity,
+                    limit_price=limit_price,
+                    sl_price=signal.stop_loss,
+                    target_price=signal.target_price,
+                    strategy_name=signal.strategy_name,
+                    trade_group_id=order_id,
+                    client_order_tag=client_tag,
+                    status=OrderStatus.PENDING_NEW,
+                    created_at_ist=now_ist,
+                )
+                self._entry_strategies[sym] = signal.strategy_name
+
+                # 3. Price Sanity Check (>5% deviation vs live symbol tick LTP)
+                sanity_err = self._validate_price_sanity(sym, limit_price)
+                if sanity_err:
+                    return await self._record_rejection(order, sanity_err)
+
+                # 4. Cache bracket parameters
+                self._bracket_sl[sym] = signal.stop_loss
+                self._bracket_tp[sym] = signal.target_price
+                self._initial_sl[sym] = signal.stop_loss
+                self._initial_tp[sym] = signal.target_price
+                self._initial_risk[sym] = abs(signal.entry_price - signal.stop_loss)
+                self._breakeven_advanced[sym] = False
+                self._tp_sl_lock_level.pop(sym, None)
+
+                self.orders[order.order_id] = order
+                self._persist_order_to_redis(order)
+                self._notify_state_change()
+                logger.info(
+                    f"[ORDER SUBMITTED] {order.tradingsymbol} {order.side.value} x {order.quantity} "
+                    f"@ Marketable Limit Rs.{order.limit_price:.2f} (SL: {signal.stop_loss}, TP: {signal.target_price})"
+                )
+
+                # 5. Dispatch to broker
+                try:
+                    executed_order = await self.broker.submit_order(order)
+                    return executed_order
+                except Exception as e:
+                    if order.status != OrderStatus.REJECTED:
+                        await self._record_rejection(order, str(e))
+                    return order
+            finally:
+                self._pending_entry_symbols.discard(sym)
 
     async def place_oco_exit_legs(self, symbol: str) -> Dict[str, Optional[Order]]:
         """
@@ -886,6 +941,9 @@ class OrderManager:
                                 sum(t.realized_pnl for t in self.closed_trades), 2
                             )
                             self._persist_realized_pnl_to_redis(self.risk_gatekeeper.realized_daily_pnl)
+
+                        if realized_pnl < 0:
+                            self._last_loss_exit_at[sym] = exit_ts
 
                         if self.on_trade_closed is not None:
                             try:

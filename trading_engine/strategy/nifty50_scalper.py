@@ -21,7 +21,7 @@ from loguru import logger
 
 from config.settings import settings
 from sentinel.orchestrator import SentinelOrchestrator
-from shared.constants import IST_TZ
+from shared.constants import IST_TZ, TOP_20_NIFTY50_SYMBOLS
 from shared.enums import SentinelStatus, Side, Timeframe
 from shared.schemas import Candle, Signal, Tick
 from trading_engine.core.event_bus import (
@@ -319,8 +319,10 @@ class Nifty50Scalper:
         await self._evaluate_entry_and_emit(sym, candle, bar_ts, count_funnel=True)
 
     def _is_active_universe_symbol(self, sym: str) -> bool:
-        """Allows any active universe symbol when profiles are loaded (no NIFTY 50 restriction)."""
+        """Enforces strict Top-20 Nifty 50 Trade Book watchlist when enabled and active profile check."""
         if sym == NIFTY_INDEX_SYMBOL or sym.startswith("NIFTY "):
+            return False
+        if getattr(settings, "enforce_top20_watchlist", True) and sym not in TOP_20_NIFTY50_SYMBOLS:
             return False
         if self.strategy_runner is not None and getattr(self.strategy_runner, "profiles", None):
             prof = self.strategy_runner.profiles.get(sym)
@@ -350,13 +352,14 @@ class Nifty50Scalper:
             self._increment_funnel_counter("candles_evaluated")
 
         min_price = float(getattr(settings, "min_trade_price", 1000.0))
+        max_price = float(getattr(settings, "max_trade_price", 5000.0))
         ltp = self._get_latest_price(sym, candle.close)
-        if ltp < min_price:
+        if ltp < min_price or ltp > max_price:
             await self._emit_funnel_log(
                 candle,
                 "EVAL",
                 False,
-                f"M1 scalp skipped: Price Rs.{ltp:.2f} below min Rs.{min_price:.2f}",
+                f"M1 scalp skipped: Price Rs.{ltp:.2f} outside [Rs.{min_price:.2f}, Rs.{max_price:.2f}]",
             )
             return
 
@@ -368,6 +371,16 @@ class Nifty50Scalper:
                 "EVAL",
                 False,
                 f"M1 scalp skipped: Daily ADR Rs.{daily_adr_rs:.2f} below min Rs.{min_adr:.2f}",
+            )
+            return
+
+        _, _, _, est_tp_dist = compute_adr_scaled_sl_tp(ltp, Side.BUY, daily_adr_rs)
+        if daily_adr_rs < (1.5 * est_tp_dist):
+            await self._emit_funnel_log(
+                candle,
+                "EVAL",
+                False,
+                f"M1 scalp skipped: Daily ADR Rs.{daily_adr_rs:.2f} < 1.5x Target Rs.{est_tp_dist:.2f}",
             )
             return
 

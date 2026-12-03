@@ -289,7 +289,9 @@ export interface RuntimeSettings {
   allocated_capital: number;
   risk_per_trade_pct?: number;
   min_trade_price?: number;
+  max_trade_price?: number;
   min_daily_adr_rupees?: number;
+  enforce_top20_watchlist?: boolean;
   enable_profit_lock?: boolean;
   profit_lock_arm_pct?: number;
   token_expired?: boolean;
@@ -325,7 +327,9 @@ export interface UpdateSettingsPayload {
   allocated_capital?: number;
   risk_per_trade_pct?: number;
   min_trade_price?: number;
+  max_trade_price?: number;
   min_daily_adr_rupees?: number;
+  enforce_top20_watchlist?: boolean;
   enable_profit_lock?: boolean;
   enable_trend_strategy?: boolean;
   enable_mean_reversion_strategy?: boolean;

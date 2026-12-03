@@ -13,6 +13,7 @@ from typing import Any, Callable, Coroutine, Dict, List, Optional
 from loguru import logger
 
 from config.settings import settings
+from research_lab.profiler.indian_charges import calculate_mis_net_pnl
 from shared.constants import (
     ENTRY_WINDOW_END,
     ENTRY_WINDOW_START,
@@ -338,14 +339,19 @@ class PortfolioRiskGatekeeper:
                     f"[SCALP RISK REJECTED] Cannot size {signal.tradingsymbol}: Isolated scalp slot full ({len(scalp_positions)}/{self.max_scalp_positions})"
                 )
                 return 0
-            if signal.tradingsymbol in self.open_positions:
-                return 0
         else:
             if signal.tradingsymbol not in self.open_positions and len(main_positions) >= self.max_open_positions:
                 logger.warning(
                     f"[RISK REJECTED] Cannot size {signal.tradingsymbol}: Max positions ({self.max_open_positions}) reached"
                 )
                 return 0
+
+        # Strict 1-position-per-symbol lock across all strategies
+        if signal.tradingsymbol in self.open_positions:
+            logger.warning(
+                f"[DUPLICATE LOCK] Cannot size {signal.tradingsymbol}: open position already exists"
+            )
+            return 0
 
         # 4. Sizing by Isolated Risk Budget
         risk_per_share = abs(signal.entry_price - signal.stop_loss)
@@ -398,6 +404,23 @@ class PortfolioRiskGatekeeper:
                 f"[RISK REJECTED] {signal.tradingsymbol}: Available leverage allows 0 shares"
             )
             return 0
+
+        # 6. Hard Post-Tax Expectancy Gate: gross TP must be >= 3.0x estimated Zerodha MIS round-trip charges
+        try:
+            tp_breakdown = calculate_mis_net_pnl(
+                entry_price=float(signal.entry_price),
+                exit_price=float(signal.target_price),
+                quantity=final_shares,
+                side=signal.side,
+            )
+            if tp_breakdown.gross_pnl <= 0 or tp_breakdown.gross_pnl < (3.0 * tp_breakdown.total_charges):
+                logger.warning(
+                    f"[POST-TAX GATE REJECTED] {signal.tradingsymbol}: Gross TP Rs.{tp_breakdown.gross_pnl:.2f} "
+                    f"< 3.0x est. Zerodha MIS charges Rs.{tp_breakdown.total_charges:.2f}"
+                )
+                return 0
+        except Exception as exc:
+            logger.debug(f"[POST-TAX CHECK] Skipped charge estimation for {signal.tradingsymbol}: {exc}")
 
         logger.info(
             f"[RISK APPROVED] {signal.tradingsymbol} sized to {final_shares} shares "

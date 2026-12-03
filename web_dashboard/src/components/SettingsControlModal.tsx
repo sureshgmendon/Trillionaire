@@ -59,7 +59,9 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
   const [allocatedCapital, setAllocatedCapital] = useState<string>("500000");
   const [riskPerTradePct, setRiskPerTradePct] = useState<string>("0.5");
   const [minTradePrice, setMinTradePrice] = useState<string>("1000");
+  const [maxTradePrice, setMaxTradePrice] = useState<string>("5000");
   const [minDailyAdrRupees, setMinDailyAdrRupees] = useState<string>("10");
+  const [enforceTop20Watchlist, setEnforceTop20Watchlist] = useState(true);
   const [enableProfitLock, setEnableProfitLock] = useState(true);
   const [kiteApiKey, setKiteApiKey] = useState("");
   const [kiteApiSecret, setKiteApiSecret] = useState("");
@@ -112,7 +114,9 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           setAllocatedCapital(String(data.allocated_capital ?? 500000));
           setRiskPerTradePct(String(data.risk_per_trade_pct ?? 0.5));
           setMinTradePrice(String(data.min_trade_price ?? 1000));
+          setMaxTradePrice(String(data.max_trade_price ?? 5000));
           setMinDailyAdrRupees(String(data.min_daily_adr_rupees ?? 10));
+          setEnforceTop20Watchlist(data.enforce_top20_watchlist ?? true);
           setEnableProfitLock(data.enable_profit_lock ?? true);
           setKiteUserId(data.kite_user_id || "");
           setEnableTrendStrategy(data.enable_trend_strategy ?? true);
@@ -155,6 +159,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
       data_feeder: dataFeeder,
       active_capital_tier: capitalTier,
       enable_profit_lock: enableProfitLock,
+      enforce_top20_watchlist: enforceTop20Watchlist,
       enable_trend_strategy: enableTrendStrategy,
       enable_mean_reversion_strategy: enableMeanReversionStrategy,
       enable_rvol_breakout_strategy: enableRvolBreakoutStrategy,
@@ -179,6 +184,10 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
     const parsedMinPrice = parseFloat(minTradePrice);
     if (!Number.isNaN(parsedMinPrice) && parsedMinPrice >= 0) {
       payload.min_trade_price = parsedMinPrice;
+    }
+    const parsedMaxPrice = parseFloat(maxTradePrice);
+    if (!Number.isNaN(parsedMaxPrice) && parsedMaxPrice > 0) {
+      payload.max_trade_price = parsedMaxPrice;
     }
     const parsedMinAdr = parseFloat(minDailyAdrRupees);
     if (!Number.isNaN(parsedMinAdr) && parsedMinAdr >= 0) {
@@ -422,6 +431,19 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                           step="50"
                           value={minTradePrice}
                           onChange={(e) => setMinTradePrice(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
+                        />
+                      </div>
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-cockpit-muted uppercase mb-1">
+                          Max Stock Price (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min="100"
+                          step="100"
+                          value={maxTradePrice}
+                          onChange={(e) => setMaxTradePrice(e.target.value)}
                           className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
                         />
                       </div>

@@ -168,6 +168,7 @@ class TrillionaireEngine:
         self.is_replaying = False
         self.trading_paused = False
         self.current_trade_date: Optional[date] = None
+        self._signal_locks: Dict[str, asyncio.Lock] = {}
 
         # Wire reactive signal routing on EventBus (scalper subscribed once in __init__)
         self.bus.subscribe(SignalEvent, self.on_signal)
@@ -281,23 +282,38 @@ class TrillionaireEngine:
         signal: Signal = event.signal
         sym = signal.tradingsymbol
 
-        # 1. Fetch active Sentinel multiplier
-        tag = self.sentinel.get_effective_risk_multiplier(sym)
-        multiplier = tag.risk_multiplier
+        sig_lock = self._signal_locks.setdefault(sym, asyncio.Lock())
+        async with sig_lock:
+            if hasattr(self.order_manager, "has_active_or_pending_entry") and self.order_manager.has_active_or_pending_entry(sym):
+                logger.warning(
+                    f"[ENGINE DUPLICATE LOCK] Signal {signal.signal_id} on {sym} dropped: active/pending entry already exists"
+                )
+                return
+            if hasattr(self.order_manager, "is_in_post_loss_cooldown") and self.order_manager.is_in_post_loss_cooldown(
+                sym, signal.generated_at_ist
+            ):
+                logger.warning(
+                    f"[ENGINE COOLDOWN LOCK] Signal {signal.signal_id} on {sym} dropped: 15m post-loss cooldown active"
+                )
+                return
 
-        # 2. Risk Gatekeeper dynamic sizing
-        quantity = self.risk_gatekeeper.calculate_position_size(
-            signal=signal,
-            sentinel_multiplier=multiplier,
-        )
+            # 1. Fetch active Sentinel multiplier
+            tag = self.sentinel.get_effective_risk_multiplier(sym)
+            multiplier = tag.risk_multiplier
 
-        if quantity > 0:
-            logger.info(
-                f"[ENGINE ROUTING] Routing signal {signal.signal_id} -> {sym} {signal.side.value} x {quantity} shares"
+            # 2. Risk Gatekeeper dynamic sizing
+            quantity = self.risk_gatekeeper.calculate_position_size(
+                signal=signal,
+                sentinel_multiplier=multiplier,
             )
-            await self.order_manager.submit_signal_order(signal=signal, quantity=quantity)
-        else:
-            logger.info(f"[ENGINE ROUTING] Signal {signal.signal_id} on {sym} rejected by risk sizing (Qty=0)")
+
+            if quantity > 0:
+                logger.info(
+                    f"[ENGINE ROUTING] Routing signal {signal.signal_id} -> {sym} {signal.side.value} x {quantity} shares"
+                )
+                await self.order_manager.submit_signal_order(signal=signal, quantity=quantity)
+            else:
+                logger.info(f"[ENGINE ROUTING] Signal {signal.signal_id} on {sym} rejected by risk sizing (Qty=0)")
 
     def _resolve_subscribed_tokens(self) -> list[int]:
         """

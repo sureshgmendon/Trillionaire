@@ -27,6 +27,15 @@ KEY_DAILY_METRICS = f"{REDIS_PREFIX}metrics:daily"
 KEY_KITE_TOKEN = f"{REDIS_PREFIX}auth:kite_token"
 KEY_RUNTIME_SETTINGS = f"{REDIS_PREFIX}settings:runtime"
 
+# Top-20 Liquid NIFTY 50 Trade Book Watchlist (strict universe: zero extra stocks beyond these 20)
+TOP_20_NIFTY50_SYMBOLS = frozenset({
+    "HDFCBANK", "ICICIBANK", "KOTAKBANK", "AXISBANK",
+    "TCS", "INFY", "HCLTECH", "TECHM",
+    "RELIANCE", "LT", "BHARTIARTL", "SUNPHARMA",
+    "CIPLA", "M&M", "TITAN", "ASIANPAINT",
+    "BAJAJFINSV", "HINDUNILVR", "GRASIM", "ADANIENT",
+})
+
 # Liquid NIFTY 50 Constituent Symbols (for Parallel M1 Quick Scalp Filter)
 NIFTY50_SYMBOLS = frozenset({
     "HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "INDUSINDBK",

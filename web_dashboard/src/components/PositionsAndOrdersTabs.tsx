@@ -945,13 +945,15 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                   <thead className="sticky top-0 z-10 bg-slate-950/95 backdrop-blur border-b border-cockpit-border text-[10px] text-cockpit-muted uppercase">
                     <tr>
                       <th className="py-2 px-2">Product</th>
-                      <th className="py-2 px-2">Instrument</th>
-                      <th className="py-2 px-1.5 text-right">Qty.</th>
-                      <th className="py-2 px-1.5 text-right">Avg.</th>
+                      <th className="py-2 px-2">Instruments</th>
+                      <th className="py-2 px-1.5 text-right">Qty</th>
+                      <th className="py-2 px-1.5 text-right">Entry</th>
+                      <th className="py-2 px-1.5 text-right">Target</th>
                       <th className="py-2 px-1.5 text-right">LTP</th>
-                      <th className="py-2 px-2 text-center w-28 sm:w-36">P&amp;L Bar</th>
-                      <th className="py-2 px-2 text-right">P&amp;L</th>
-                      <th className="py-2 px-2 text-right">Chg.</th>
+                      <th className="py-2 px-1.5 text-right">SL</th>
+                      <th className="py-2 px-2 text-center w-28 sm:w-36">PL BAR</th>
+                      <th className="py-2 px-2 text-right">PL</th>
+                      <th className="py-2 px-2 text-right">CHG</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-cockpit-border/40">
@@ -961,10 +963,30 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                         const isLong = item.qty > 0;
                         const isShort = item.qty < 0;
                         const isExiting = !!exitingSymbols[item.instrument];
-                        const barWidthPct =
-                          maxAbsPnl > 0
-                            ? Math.min(100, (Math.abs(item.pnl) / maxAbsPnl) * 100)
-                            : 0;
+
+                        // Progress toward Target when in profit (green), or toward SL when in loss (red)
+                        let barWidthPct = 0;
+                        if (isProfit) {
+                          const targetDist =
+                            item.targetPrice && item.targetPrice > 0
+                              ? Math.abs(item.targetPrice - item.avg)
+                              : 0;
+                          const move = isShort ? item.avg - item.ltp : item.ltp - item.avg;
+                          if (targetDist > 0 && item.pnl > 0) {
+                            barWidthPct = Math.min(100, Math.max(4, (Math.max(0, move) / targetDist) * 100));
+                          } else if (maxAbsPnl > 0 && item.pnl > 0) {
+                            barWidthPct = Math.min(100, (Math.abs(item.pnl) / maxAbsPnl) * 100);
+                          }
+                        } else {
+                          const slDist =
+                            item.slPrice && item.slPrice > 0 ? Math.abs(item.avg - item.slPrice) : 0;
+                          const adverseMove = isShort ? item.ltp - item.avg : item.avg - item.ltp;
+                          if (slDist > 0) {
+                            barWidthPct = Math.min(100, Math.max(4, (Math.max(0, adverseMove) / slDist) * 100));
+                          } else if (maxAbsPnl > 0) {
+                            barWidthPct = Math.min(100, (Math.abs(item.pnl) / maxAbsPnl) * 100);
+                          }
+                        }
                         const isSelected = selectedSymbol === item.instrument;
 
                         return (
@@ -996,14 +1018,6 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                                     </span>
                                   );
                                 })()}
-                                {item.isOpen && item.slPrice !== undefined && item.targetPrice !== undefined && (
-                                  <span
-                                    title={`SL ₹${item.slPrice.toFixed(2)} | Target ₹${item.targetPrice.toFixed(2)}`}
-                                    className="text-[9px] px-1.5 py-0.2 rounded bg-cockpit-surface border border-cockpit-border text-cockpit-muted font-normal"
-                                  >
-                                    SL {item.slPrice.toFixed(1)} / TP {item.targetPrice.toFixed(1)}
-                                  </span>
-                                )}
                                 {!item.isOpen && item.exitReason && (
                                   <span
                                     title={
@@ -1036,13 +1050,27 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                             <td className="py-1.5 px-1.5 text-right text-cockpit-muted tabular-nums">
                               ₹{item.avg.toFixed(2)}
                             </td>
+                            <td className="py-1.5 px-1.5 text-right text-emerald-300/90 tabular-nums">
+                              {item.targetPrice !== undefined && item.targetPrice > 0
+                                ? `₹${item.targetPrice.toFixed(2)}`
+                                : "—"}
+                            </td>
                             <td className="py-1.5 px-1.5 text-right font-bold text-white tabular-nums">
                               ₹{item.ltp.toFixed(2)}
                             </td>
-                            {/* Inline Zero-Centered Horizontal P&L Slider Bar */}
+                            <td className="py-1.5 px-1.5 text-right text-rose-300/90 tabular-nums">
+                              {item.slPrice !== undefined && item.slPrice > 0
+                                ? `₹${item.slPrice.toFixed(2)}`
+                                : "—"}
+                            </td>
+                            {/* Inline Zero-Centered Horizontal PL BAR (SL <- 0 -> Target) */}
                             <td className="py-1.5 px-2">
                               <div
-                                title={`Zero-Centered P&L Slider (${isProfit ? "+" : ""}₹${item.pnl.toFixed(2)})`}
+                                title={
+                                  isProfit
+                                    ? `Progress toward Target (${barWidthPct.toFixed(0)}%) | +₹${item.pnl.toFixed(2)}`
+                                    : `Drawdown toward SL (${barWidthPct.toFixed(0)}%) | -₹${Math.abs(item.pnl).toFixed(2)}`
+                                }
                                 className="w-24 sm:w-32 mx-auto grid grid-cols-2 gap-0 h-3 bg-cockpit-surface rounded border border-cockpit-border/50 overflow-hidden"
                               >
                                 <div className="relative flex justify-end items-center border-r border-cockpit-border/80 pr-0.5">
@@ -1057,7 +1085,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                                   {isProfit && (
                                     <div
                                       style={{ width: `${barWidthPct}%` }}
-                                      className="h-full bg-gradient-to-r from-blue-500 to-emerald-500 rounded-r"
+                                      className="h-full bg-gradient-to-r from-emerald-500 to-emerald-400 rounded-r"
                                     />
                                   )}
                                 </div>
@@ -1068,7 +1096,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                                 isProfit ? "text-emerald-400" : "text-rose-400"
                               }`}
                             >
-                              {isProfit ? "+" : ""}₹{item.pnl.toFixed(2)}
+                              {isProfit ? "+" : "-"}₹{Math.abs(item.pnl).toFixed(2)}
                             </td>
                             <td className="py-1.5 px-2 text-right tabular-nums">
                               <div className="inline-flex items-center space-x-2">
@@ -1110,7 +1138,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
 
                           {/* 2. Thick Horizontal Separator Bar Between Running & Completed Trades */}
                           <tr aria-hidden="true">
-                            <td colSpan={8} className="p-0 border-t-4 border-slate-700/90 bg-slate-950/90">
+                            <td colSpan={10} className="p-0 border-t-4 border-slate-700/90 bg-slate-950/90">
                               <div className="px-3 py-1 flex items-center justify-between text-[10px] uppercase tracking-wider font-semibold text-slate-400">
                                 <span>Completed Trades ({closedReportItems.length})</span>
                               </div>
@@ -1125,7 +1153,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                   </tbody>
                   <tfoot className="sticky bottom-0 z-10 bg-cockpit-surface border-t-2 border-cockpit-border shadow-[0_-2px_10px_rgba(0,0,0,0.45)]">
                     <tr className="font-bold">
-                      <td colSpan={5} className="py-2 px-2">
+                      <td colSpan={7} className="py-2 px-2">
                         <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2 py-0.5 rounded bg-cockpit-card border border-cockpit-border text-[10px] font-mono font-medium text-cockpit-muted">
                           <span>
                             Realized:{" "}

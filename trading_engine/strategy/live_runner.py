@@ -23,7 +23,7 @@ from research_lab.backtester.strategies import (
 )
 from sentinel.news_triage.vision_filter import VisionTrapFilter
 from sentinel.orchestrator import SentinelOrchestrator
-from shared.constants import IST_TZ
+from shared.constants import IST_TZ, TOP_20_NIFTY50_SYMBOLS
 from shared.enums import ClusterRegime, SentinelStatus, Side, Timeframe
 from shared.schemas import Candle, NewsSentinelTag, Signal, StockProfile, Tick
 from trading_engine.core.event_bus import (
@@ -49,32 +49,40 @@ def compute_adr_scaled_sl_tp(
     adr_rupees: float,
 ) -> Tuple[float, float, float, float]:
     """
-    Scales stop-loss and target smoothly to each stock's daily breathing room (ADR):
-    - Rs.10-Rs.15 ADR movers -> +Rs.3.00 to +Rs.4.00 target with -Rs.2.00 stop
-    - Rs.15-Rs.25 ADR movers -> +Rs.4.00 to +Rs.7.00 target with -Rs.2.00 to -Rs.4.00 stop
-    - Rs.25+ ADR movers     -> +Rs.7.00 to +Rs.10.00 target with -Rs.4.00 to -Rs.5.00 stop
+    Computes 4-bucket LTP stop-loss and 30%-50% ADR-scaled rupee target:
+    - Bucket 1 (Rs.1,000 - Rs.2,000): SL -Rs.6 to -Rs.7 (>= 0.35%), TP +Rs.10 to +Rs.14
+    - Bucket 2 (Rs.2,000 - Rs.3,000): SL -Rs.8 to -Rs.11, TP +Rs.16 to +Rs.22
+    - Bucket 3 (Rs.3,000 - Rs.4,000): SL -Rs.12 to -Rs.15, TP +Rs.24 to +Rs.30
+    - Bucket 4 (Rs.4,000 - Rs.5,000): SL -Rs.16 to -Rs.20, TP +Rs.32 to +Rs.40
     Returns (stop_loss_price, target_price, sl_rupees, tp_rupees).
     """
-    adr = max(10.0, float(adr_rupees or 10.0))
-    if adr <= 15.0:
-        w = max(0.0, min(1.0, (adr - 10.0) / 5.0))
-        sl_dist = 2.0
-        tp_dist = round(3.0 + w * 1.0, 2)
-    elif adr < 25.0:
-        w = (adr - 15.0) / 10.0
-        sl_dist = round(2.0 + w * 2.0, 2)
-        tp_dist = round(4.0 + w * 3.0, 2)
+    px = float(entry_price)
+    if px < 2000.0:
+        sl_min, sl_max, tp_min, tp_max = 6.0, 7.0, 10.0, 14.0
+    elif px < 3000.0:
+        sl_min, sl_max, tp_min, tp_max = 8.0, 11.0, 16.0, 22.0
+    elif px < 4000.0:
+        sl_min, sl_max, tp_min, tp_max = 12.0, 15.0, 24.0, 30.0
     else:
-        w = min(1.0, (adr - 25.0) / 25.0)
-        sl_dist = round(4.0 + w * 1.0, 2)
-        tp_dist = round(7.0 + w * 3.0, 2)
+        sl_min, sl_max, tp_min, tp_max = 16.0, 20.0, 32.0, 40.0
+
+    # Target = 40% midpoint of 30%-50% daily ADR clamped within bucket [tp_min, tp_max]
+    adr = max(0.0, float(adr_rupees or 0.0))
+    raw_tp = 0.40 * adr if adr > 0 else tp_min
+    tp_dist = round(max(tp_min, min(tp_max, raw_tp)), 2)
+
+    span = max(0.01, tp_max - tp_min)
+    w = max(0.0, min(1.0, (tp_dist - tp_min) / span))
+    sl_dist = round(sl_min + w * (sl_max - sl_min), 2)
+    if px < 2000.0:
+        sl_dist = round(max(sl_dist, min(sl_max, round(px * 0.0035, 2))), 2)
 
     if side == Side.BUY:
-        sl = max(0.05, round(entry_price - sl_dist, 2))
-        tp = round(entry_price + tp_dist, 2)
+        sl = max(0.05, round(px - sl_dist, 2))
+        tp = round(px + tp_dist, 2)
     else:
-        sl = round(entry_price + sl_dist, 2)
-        tp = max(0.05, round(entry_price - tp_dist, 2))
+        sl = round(px + sl_dist, 2)
+        tp = max(0.05, round(px - tp_dist, 2))
     return sl, tp, sl_dist, tp_dist
 
 
@@ -336,19 +344,35 @@ class LiveStrategyRunner:
         # Track evaluated candles in signal funnel
         self.funnel_metrics["candles_evaluated"] += 1
 
-        # Minimum Stock Price (Rs.1,000+) & Minimum 14-Day Daily ADR (Rs.10+) Filters
+        # Top-20 Nifty 50 Trade Book Watchlist Gate
+        if getattr(settings, "enforce_top20_watchlist", True) and sym not in TOP_20_NIFTY50_SYMBOLS:
+            skip_msg = f"Skipped: {sym} not in Top-20 Nifty 50 Trade Book watchlist"
+            logger.debug(f"[WATCHLIST FILTER] {skip_msg}")
+            await self._record_funnel_log(candle, profile, "EVAL", False, skip_msg)
+            return None
+
+        # Price Range Gate (Rs.1,000 - Rs.5,000)
         min_price = float(getattr(settings, "min_trade_price", 1000.0))
-        if float(candle.close) < min_price:
-            skip_msg = f"Skipped: Price Rs.{candle.close:.2f} below min Rs.{min_price:.2f}"
+        max_price = float(getattr(settings, "max_trade_price", 5000.0))
+        if float(candle.close) < min_price or float(candle.close) > max_price:
+            skip_msg = f"Skipped: Price Rs.{candle.close:.2f} outside [Rs.{min_price:.2f}, Rs.{max_price:.2f}]"
             logger.debug(f"[PRICE FILTER] {sym} {skip_msg}")
             await self._record_funnel_log(candle, profile, "EVAL", False, skip_msg)
             return None
 
+        # Minimum Daily ADR (Rs.10+) & 1.5x Target Breathing-Room Gate
         min_adr = float(getattr(settings, "min_daily_adr_rupees", 10.0))
         daily_adr_rs = self._resolve_daily_adr_rupees(sym, float(candle.close), profile, candle)
         if daily_adr_rs < min_adr:
             skip_msg = f"Skipped: Daily ADR Rs.{daily_adr_rs:.2f} below min Rs.{min_adr:.2f}"
             logger.debug(f"[ADR FILTER] {sym} {skip_msg}")
+            await self._record_funnel_log(candle, profile, "EVAL", False, skip_msg)
+            return None
+
+        _, _, _, est_tp_dist = compute_adr_scaled_sl_tp(float(candle.close), Side.BUY, daily_adr_rs)
+        if daily_adr_rs < (1.5 * est_tp_dist):
+            skip_msg = f"Skipped: Daily ADR Rs.{daily_adr_rs:.2f} < 1.5x Target Rs.{est_tp_dist:.2f}"
+            logger.debug(f"[ADR ROOM FILTER] {sym} {skip_msg}")
             await self._record_funnel_log(candle, profile, "EVAL", False, skip_msg)
             return None
 
@@ -749,7 +773,7 @@ class LiveStrategyRunner:
         if not getattr(settings, "enable_early_trend_exit", False):
             return
         pos = self.open_positions.get(sym) if self.open_positions else None
-        if pos is None or candle.vwap is None or candle.vwap <= 0:
+        if pos is None or getattr(pos, "strategy_name", None) == "NIFTY50_SCALP" or candle.vwap is None or candle.vwap <= 0:
             return
 
         profile = self.profiles.get(sym)

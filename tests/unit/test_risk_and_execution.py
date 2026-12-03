@@ -382,11 +382,29 @@ async def test_order_manager_marketable_limits_and_rate_limiter(test_bus: EventB
     sell_lim = om.calculate_marketable_limit_price(Side.SELL, 2500.0)
     assert sell_lim == 2497.50  # 2500 * 0.999
 
-    # Test rate limiter: submit 10 orders rapidly
-    sig = Signal(
+    # Test rate limiter: submit 10 orders rapidly across distinct symbols, 11th trips rate limiter
+    for idx in range(10):
+        sig_i = Signal(
+            signal_id=str(uuid.uuid4()),
+            tradingsymbol=f"SYM{idx}",
+            parent_index="NIFTY 50",
+            side=Side.BUY,
+            entry_price=2500.0,
+            stop_loss=2480.0,
+            target_price=2560.0,
+            confidence=0.85,
+            strategy_name="TrendMomentumStrategy",
+            generated_at_ist=datetime(2026, 3, 10, 10, 0, tzinfo=IST_TZ),
+        )
+        await om.submit_signal_order(sig_i, quantity=5)
+
+    assert len(om._order_timestamps) == 10
+
+    # 11th order in the same second must raise RateLimitExceededException
+    sig_11 = Signal(
         signal_id=str(uuid.uuid4()),
-        tradingsymbol="RELIANCE",
-        parent_index="NIFTY ENERGY",
+        tradingsymbol="SYM10",
+        parent_index="NIFTY 50",
         side=Side.BUY,
         entry_price=2500.0,
         stop_loss=2480.0,
@@ -395,15 +413,8 @@ async def test_order_manager_marketable_limits_and_rate_limiter(test_bus: EventB
         strategy_name="TrendMomentumStrategy",
         generated_at_ist=datetime(2026, 3, 10, 10, 0, tzinfo=IST_TZ),
     )
-
-    for _ in range(10):
-        await om.submit_signal_order(sig, quantity=5)
-
-    assert len(om._order_timestamps) == 10
-
-    # 11th order in the same second must raise RateLimitExceededException
     with pytest.raises(RateLimitExceededException):
-        await om.submit_signal_order(sig, quantity=5)
+        await om.submit_signal_order(sig_11, quantity=5)
 
 
 # -----------------------------------------------------------------------------

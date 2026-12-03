@@ -40,21 +40,52 @@ EVAL_HEADERS = [
 ]
 
 PL_HEADERS = [
-    "Date",
     "Product",
-    "Instrument",
-    "Strategy",
-    "Side",
+    "Instruments",
     "Qty",
-    "Avg Price",
+    "Entry",
+    "Target",
     "LTP",
     "SL",
-    "Target",
-    "Exit Price",
-    "Realized P&L",
-    "Chg %",
+    "PL BAR",
+    "PL",
+    "CHG",
+    "Strategy",
     "Status / Reason",
+    "Date",
 ]
+
+
+def _format_pl_bar(
+    entry: float,
+    ltp: float,
+    sl: float,
+    target: float,
+    side: str,
+    pnl: float,
+) -> Tuple[str, bool]:
+    """
+    Formats a zero-centered visual progress bar for Excel P&L rows:
+    - Green/right half toward Target when pnl >= 0
+    - Red/left half toward SL when pnl < 0
+    """
+    is_profit = pnl >= 0
+    is_short = str(side or "").upper() in ("SELL", "SHORT")
+    blocks = 6
+
+    if is_profit:
+        t_dist = abs(target - entry) if target > 0 and entry > 0 else 0.0
+        move = (entry - ltp) if is_short else (ltp - entry)
+        pct = min(1.0, max(0.0, move / t_dist)) if t_dist > 0 else (0.5 if pnl > 0 else 0.0)
+        filled = int(round(pct * blocks)) if pnl > 0 else 0
+        bar = f"[{'·' * blocks}|{'█' * filled}{'░' * (blocks - filled)}] +{int(round(pct * 100))}%"
+    else:
+        s_dist = abs(entry - sl) if sl > 0 and entry > 0 else 0.0
+        adverse = (ltp - entry) if is_short else (entry - ltp)
+        pct = min(1.0, max(0.0, adverse / s_dist)) if s_dist > 0 else 0.5
+        filled = max(1, int(round(pct * blocks)))
+        bar = f"[{'░' * (blocks - filled)}{'█' * filled}|{'·' * blocks}] -{int(round(pct * 100))}%"
+    return bar, is_profit
 
 EXECUTED_HEADERS = [
     "Date",
@@ -332,39 +363,61 @@ def build_pl_report_workbook(
     _style_sheet(ws_pl, PL_HEADERS, header_color="0F172A")
 
     for r in pl_rows:
+        entry_px = float(r.get("avg_price") or 0.0)
+        ltp_px = float(r.get("ltp") or 0.0)
+        sl_px = float(r.get("sl_price") or 0.0)
+        tp_px = float(r.get("target_price") or 0.0)
+        pnl_val = float(r.get("pnl") or 0.0)
+        bar_str, is_profit = _format_pl_bar(
+            entry=entry_px,
+            ltp=ltp_px,
+            sl=sl_px,
+            target=tp_px,
+            side=str(r.get("side") or "BUY"),
+            pnl=pnl_val,
+        )
         ws_pl.append([
-            r.get("date", ""),
             r.get("product", "MIS"),
             r.get("instrument", ""),
-            r.get("strategy_name", ""),
-            r.get("side", ""),
             r.get("qty", 0),
-            r.get("avg_price", 0.0),
-            r.get("ltp", 0.0),
-            r.get("sl_price", 0.0),
-            r.get("target_price", 0.0),
-            r.get("exit_price", ""),
-            r.get("pnl", 0.0),
+            entry_px,
+            tp_px,
+            ltp_px,
+            sl_px,
+            bar_str,
+            round(pnl_val, 2),
             r.get("chg_pct", 0.0),
+            r.get("strategy_name", ""),
             r.get("status", ""),
+            r.get("date", ""),
         ])
+        row_idx = ws_pl.max_row
+        bar_font = Font(bold=True, size=9, color="047857" if is_profit else "B91C1C")
+        bar_fill = PatternFill(
+            start_color="E6F4EA" if is_profit else "FCE8E6",
+            end_color="E6F4EA" if is_profit else "FCE8E6",
+            fill_type="solid",
+        )
+        ws_pl.cell(row=row_idx, column=8).font = bar_font
+        ws_pl.cell(row=row_idx, column=8).fill = bar_fill
+        ws_pl.cell(row=row_idx, column=8).alignment = Alignment(horizontal="center", vertical="center")
+        ws_pl.cell(row=row_idx, column=9).font = Font(bold=True, size=10, color="047857" if is_profit else "B91C1C")
 
     total_row_idx = ws_pl.max_row + 1
     ws_pl.append([
         "TOTAL",
-        "",
         f"Realized: {realized_total:+.2f} | Unrealized: {unrealized_total:+.2f}",
         "",
         "",
         "",
         "",
         "",
-        "",
-        "",
-        "",
+        "COMBINED TOTAL P&L",
         round(net_total, 2),
         "",
-        "COMBINED TOTAL P&L",
+        "",
+        "",
+        "",
     ])
     total_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
     total_font = Font(bold=True, size=10, color="0F172A")
@@ -541,13 +594,31 @@ def _read_archived_pl_and_orders(file_path: Path) -> Tuple[List[Dict[str, Any]],
             ws_pl = wb["PL Report"]
             rows_iter = ws_pl.iter_rows(values_only=True)
             header_vals = list(next(rows_iter, None) or [])
+            is_product_first = bool(header_vals and str(header_vals[0] or "").strip().lower() == "product")
             has_strategy_col = len(header_vals) >= 14 or any(
                 str(h or "").strip().lower() == "strategy" for h in header_vals
             )
             for vals in rows_iter:
                 if not any(vals) or str(vals[0] or "").upper() == "TOTAL":
                     continue
-                if has_strategy_col:
+                if is_product_first:
+                    q_val = int(vals[2] or 0)
+                    pl_rows.append({
+                        "product": str(vals[0] or "MIS"),
+                        "instrument": str(vals[1] or ""),
+                        "qty": q_val,
+                        "side": "SELL" if q_val < 0 else "BUY",
+                        "avg_price": float(vals[3] or 0.0),
+                        "target_price": float(vals[4] or 0.0),
+                        "ltp": float(vals[5] or 0.0),
+                        "sl_price": float(vals[6] or 0.0),
+                        "pnl": float(vals[8] or 0.0),
+                        "chg_pct": float(vals[9] or 0.0),
+                        "strategy_name": str(vals[10] or "") if len(vals) > 10 else "",
+                        "status": str(vals[11] or "") if len(vals) > 11 else "",
+                        "date": str(vals[12] or "") if len(vals) > 12 else "",
+                    })
+                elif has_strategy_col:
                     pl_rows.append({
                         "date": str(vals[0] or ""),
                         "product": str(vals[1] or "MIS"),
