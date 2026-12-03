@@ -58,10 +58,10 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
   const [capitalTier, setCapitalTier] = useState<string>("TIER_0_PAPER");
   const [allocatedCapital, setAllocatedCapital] = useState<string>("500000");
   const [riskPerTradePct, setRiskPerTradePct] = useState<string>("0.5");
-  const [minTradePrice, setMinTradePrice] = useState<string>("1000");
+  const [minTradePrice, setMinTradePrice] = useState<string>("750");
   const [maxTradePrice, setMaxTradePrice] = useState<string>("5000");
   const [minDailyAdrRupees, setMinDailyAdrRupees] = useState<string>("10");
-  const [enforceTop20Watchlist, setEnforceTop20Watchlist] = useState(true);
+  const [enforceTop20Watchlist, setEnforceTop20Watchlist] = useState(false);
   const [enableProfitLock, setEnableProfitLock] = useState(true);
   const [kiteApiKey, setKiteApiKey] = useState("");
   const [kiteApiSecret, setKiteApiSecret] = useState("");
@@ -113,10 +113,10 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           setCapitalTier(data.active_capital_tier);
           setAllocatedCapital(String(data.allocated_capital ?? 500000));
           setRiskPerTradePct(String(data.risk_per_trade_pct ?? 0.5));
-          setMinTradePrice(String(data.min_trade_price ?? 1000));
+          setMinTradePrice(String(data.min_trade_price ?? 750));
           setMaxTradePrice(String(data.max_trade_price ?? 5000));
           setMinDailyAdrRupees(String(data.min_daily_adr_rupees ?? 10));
-          setEnforceTop20Watchlist(data.enforce_top20_watchlist ?? true);
+          setEnforceTop20Watchlist(data.enforce_top20_watchlist ?? false);
           setEnableProfitLock(data.enable_profit_lock ?? true);
           setKiteUserId(data.kite_user_id || "");
           setEnableTrendStrategy(data.enable_trend_strategy ?? true);
@@ -501,6 +501,13 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                     {/* 7 Interactive ON/OFF Toggles with 1-line plain-English descriptions */}
                     <div className="space-y-2">
                       {[
+                        {
+                          key: "enforce_top20_watchlist",
+                          label: "Restrict to Top-20 Nifty 50 Watchlist",
+                          desc: "When OFF (default), scans all 100 universe stocks priced ₹750–₹5,000; turn ON to trade strictly Top 20 Nifty 50 stocks.",
+                          val: enforceTop20Watchlist,
+                          setter: setEnforceTop20Watchlist,
+                        },
                         {
                           key: "enable_profit_lock",
                           label: "+₹5,000 (+1.0%) Profit-Lock & +₹6,000 Bonus Ladder",

@@ -83,11 +83,11 @@ class Settings(BaseSettings):
         description="Daily net MTM fraction to arm Profit-Lock (0.01 = +1.0% / +Rs.5,000 on Rs.5L)",
     )
     enforce_top20_watchlist: bool = Field(
-        default=True,
+        default=False,
         description="Restrict live/paper trading strictly to the Top 20 Nifty 50 Trade Book watchlist",
     )
     min_trade_price: float = Field(
-        default=1000.0,
+        default=750.0,
         description="Minimum stock share price (INR) allowed across all trading strategies",
     )
     max_trade_price: float = Field(

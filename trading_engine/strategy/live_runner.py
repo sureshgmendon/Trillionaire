@@ -50,7 +50,7 @@ def compute_adr_scaled_sl_tp(
 ) -> Tuple[float, float, float, float]:
     """
     Computes 4-bucket LTP stop-loss and 30%-50% ADR-scaled rupee target:
-    - Bucket 1 (Rs.1,000 - Rs.2,000): SL -Rs.6 to -Rs.7 (>= 0.35%), TP +Rs.10 to +Rs.14
+    - Bucket 1 (Rs.750 - Rs.2,000): SL -Rs.6 to -Rs.7 (>= 0.35%), TP +Rs.10 to +Rs.14
     - Bucket 2 (Rs.2,000 - Rs.3,000): SL -Rs.8 to -Rs.11, TP +Rs.16 to +Rs.22
     - Bucket 3 (Rs.3,000 - Rs.4,000): SL -Rs.12 to -Rs.15, TP +Rs.24 to +Rs.30
     - Bucket 4 (Rs.4,000 - Rs.5,000): SL -Rs.16 to -Rs.20, TP +Rs.32 to +Rs.40
@@ -344,15 +344,15 @@ class LiveStrategyRunner:
         # Track evaluated candles in signal funnel
         self.funnel_metrics["candles_evaluated"] += 1
 
-        # Top-20 Nifty 50 Trade Book Watchlist Gate
-        if getattr(settings, "enforce_top20_watchlist", True) and sym not in TOP_20_NIFTY50_SYMBOLS:
+        # Optional Top-20 Nifty 50 Trade Book Watchlist Gate
+        if getattr(settings, "enforce_top20_watchlist", False) and sym not in TOP_20_NIFTY50_SYMBOLS:
             skip_msg = f"Skipped: {sym} not in Top-20 Nifty 50 Trade Book watchlist"
             logger.debug(f"[WATCHLIST FILTER] {skip_msg}")
             await self._record_funnel_log(candle, profile, "EVAL", False, skip_msg)
             return None
 
-        # Price Range Gate (Rs.1,000 - Rs.5,000)
-        min_price = float(getattr(settings, "min_trade_price", 1000.0))
+        # Price Range Gate (Rs.750 - Rs.5,000)
+        min_price = float(getattr(settings, "min_trade_price", 750.0))
         max_price = float(getattr(settings, "max_trade_price", 5000.0))
         if float(candle.close) < min_price or float(candle.close) > max_price:
             skip_msg = f"Skipped: Price Rs.{candle.close:.2f} outside [Rs.{min_price:.2f}, Rs.{max_price:.2f}]"

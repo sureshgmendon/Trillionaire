@@ -356,8 +356,8 @@ async def test_no_15m_dual_break_early_exit_and_pure_mtf_macd_rules(monkeypatch)
     from trading_engine.strategy.live_runner import LiveStrategyRunner
 
     monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
-    monkeypatch.setattr(settings, "enforce_top20_watchlist", True)
-    monkeypatch.setattr(settings, "min_trade_price", 1000.0)
+    assert settings.enforce_top20_watchlist is False
+    assert settings.min_trade_price == 750.0
     monkeypatch.setattr(settings, "max_trade_price", 5000.0)
     monkeypatch.setattr(settings, "min_daily_adr_rupees", 10.0)
 
@@ -451,7 +451,7 @@ async def test_no_15m_dual_break_early_exit_and_pure_mtf_macd_rules(monkeypatch)
     assert pos.halfway_sl_stepped is True and pos.profit_locked_at_tp is True
     assert pos.target_price == 1668.0  # Extended +1R (1662 + 6)
 
-    # Non-Top-20 stock blocked even when matching MTF MACD & M5 crossover
+    # Optional Top-20 watchlist mode still blocks non-Top-20 when toggled ON, while default OFF evaluates all 100-universe stocks
     for sym_name in ("LT", "PERSISTENT"):
         for interval_min in (30, 60, 120, 240):
             scalper.seed_timeframe_closes(sym_name, interval_min, _bullish_closes(start=3900.0, count=40, step=2.5))
@@ -462,9 +462,13 @@ async def test_no_15m_dual_break_early_exit_and_pure_mtf_macd_rules(monkeypatch)
     scalper.seed_daily_adr("LT", 80.0)
     scalper.seed_daily_adr("PERSISTENT", 80.0)
 
-    await bus.publish(CandleCloseEvent(candle=_candle("PERSISTENT", Timeframe.M1, 10, 8, 4052, 4062, 4051, 4060, vwap=4040, rvol=2.0)))
-    await bus.publish(CandleCloseEvent(candle=_candle("PERSISTENT", Timeframe.M1, 10, 9, 4060, 4068, 4059, 4066, vwap=4040, rvol=2.0)))
-    assert len(emitted) == 0
+    # With default enforce_top20_watchlist=False, non-Top-20 active stock PERSISTENT evaluates and emits signal
+    await bus.publish(CandleCloseEvent(candle=_candle("PERSISTENT", Timeframe.M1, 10, 8, 4052, 4062, 4051, 4060, vwap=4040, rvol=0.2)))
+    await bus.publish(CandleCloseEvent(candle=_candle("PERSISTENT", Timeframe.M1, 10, 9, 4060, 4068, 4059, 4066, vwap=4040, rvol=0.2)))
+    assert len(emitted) == 1
+    assert emitted[0].tradingsymbol == "PERSISTENT"
+    emitted.clear()
+    scalper._last_signal_at.clear()
 
     # Midday (>= 10:00 IST) inside CPR (4000 <= close <= 4050) with flat EMA20 on LT is skipped
     scalper._m1_ema20["LT"] = 4025.0
@@ -1084,13 +1088,17 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
     from trading_engine.strategy.live_runner import LiveStrategyRunner, compute_adr_scaled_sl_tp
 
     assert len(TOP_20_NIFTY50_SYMBOLS) == 20
+    assert settings.enforce_top20_watchlist is False
+    assert settings.min_trade_price == 750.0
     monkeypatch.setattr(settings, "enable_vision_filter", False)
-    monkeypatch.setattr(settings, "enforce_top20_watchlist", True)
-    monkeypatch.setattr(settings, "min_trade_price", 1000.0)
     monkeypatch.setattr(settings, "max_trade_price", 5000.0)
     monkeypatch.setattr(settings, "min_daily_adr_rupees", 10.0)
 
-    # 1. 4 Price Bucket ADR-scaled checks
+    # 1. 4 Price Bucket ADR-scaled checks (Bucket 1 starts at Rs.750)
+    sl_750, tp_750, sld_750, tpd_750 = compute_adr_scaled_sl_tp(850.0, Side.BUY, adr_rupees=28.0)
+    assert 6.0 <= sld_750 <= 7.0 and 10.0 <= tpd_750 <= 14.0
+    assert sl_750 == round(850.0 - sld_750, 2) and tp_750 == round(850.0 + tpd_750, 2)
+
     sl1, tp1, sld1, tpd1 = compute_adr_scaled_sl_tp(1800.0, Side.BUY, adr_rupees=30.0)
     assert 6.0 <= sld1 <= 7.0 and sld1 >= round(1800.0 * 0.0035, 2)
     assert 10.0 <= tpd1 <= 14.0 and tp1 - 1800.0 == tpd1
@@ -1223,12 +1231,10 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
     ) is None
     assert any("< 1.5x Target" in log["reason"] for log in runner.funnel_logs if log["symbol"] == "ICICIBANK")
 
-    # Above Rs.5,000 Top/high-price stock banned
-    monkeypatch.setattr(settings, "enforce_top20_watchlist", False)
+    # Above Rs.5,000 high-price stock banned, and non-Top-20 SBIN (Rs.815 >= 750) allowed by default
     assert await runner.on_candle_close(
         CandleCloseEvent(candle=_candle("MARUTI", Timeframe.M5, 10, 5, 12450.0, 12550.0, 12400.0, 12500.0, vwap=12400.0))
     ) is None
-    monkeypatch.setattr(settings, "enforce_top20_watchlist", True)
 
     # Stock >= Rs.1,000 with ADR = Rs.30.0 (30*0.4=12.0 TP in Bucket 1; 30 >= 1.5*12=18) fires cleanly
     runner.seed_daily_adr("ICICIBANK", 30.0)
