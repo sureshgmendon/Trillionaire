@@ -173,12 +173,96 @@ class Nifty50Scalper:
         self._active_bucket_ts: Dict[Tuple[str, int], datetime] = {}
         self._m5_crossover_side: Dict[str, Tuple[Side, datetime]] = {}
         self._evaluated_candle_keys: set[Tuple[str, Timeframe, datetime]] = set()
+        self._logged_stock_keys: set[Tuple[str, datetime]] = set()
         self._last_signal_at: Dict[str, datetime] = {}
         self._last_loss_at: Dict[str, datetime] = {}
         self.emitted_signals: List[Signal] = []
 
         self.bus.subscribe(CandleCloseEvent, self.on_candle_close)
         self.bus.subscribe(TickEvent, self.on_tick)
+
+    def hydrate_from_aggregator(
+        self,
+        candle_aggregator: Any,
+        symbols: Optional[Sequence[str]] = None,
+        trade_date: Optional[date] = None,
+    ) -> int:
+        """Hydrates M1/M5 histories, EMA(20), opening bars, and 15m/30m/1H/2H/4H + M5 MACD series on boot."""
+        if candle_aggregator is None:
+            return 0
+        target_syms = list(symbols) if symbols is not None else sorted(
+            {sym for (sym, _) in getattr(candle_aggregator, "_resampled_closes", {}).keys()}
+        )
+        hydrated_count = 0
+        target_date = trade_date or datetime.now(IST_TZ).date()
+
+        for sym in target_syms:
+            if sym == NIFTY_INDEX_SYMBOL or sym.startswith("NIFTY "):
+                continue
+            loaded_any = False
+
+            for interval_min in (5, 15, 30, 60, 120, 240):
+                closes = candle_aggregator.get_timeframe_closes(sym, interval_min)
+                if closes:
+                    self.seed_timeframe_closes(sym, interval_min, closes)
+                    loaded_any = True
+
+            m1_hist = getattr(candle_aggregator, "candle_history", {}).get((sym, Timeframe.M1), [])
+            if m1_hist:
+                buf1 = self._m1_history.setdefault(sym, deque(maxlen=60))
+                buf1.clear()
+                for c in m1_hist[-60:]:
+                    buf1.append(c)
+                    self._update_m1_ema20(sym, c)
+                self._latest_candles[(sym, Timeframe.M1)] = m1_hist[-1]
+                last_m1_ts = m1_hist[-1].timestamp_ist
+                last_m1_ist = last_m1_ts.astimezone(IST_TZ) if last_m1_ts.tzinfo else last_m1_ts.replace(tzinfo=IST_TZ)
+                for interval_min in RESAMPLED_INTERVALS_MIN:
+                    self._active_bucket_ts[(sym, interval_min)] = _bucket_start_ist(
+                        last_m1_ist - timedelta(minutes=1), interval_min
+                    )
+                loaded_any = True
+
+            m5_hist = getattr(candle_aggregator, "candle_history", {}).get((sym, Timeframe.M5), [])
+            if m5_hist:
+                buf5 = self._m5_history.setdefault(sym, deque(maxlen=60))
+                buf5.clear()
+                for c in m5_hist[-60:]:
+                    buf5.append(c)
+                last_m5 = m5_hist[-1]
+                self._latest_candles[(sym, Timeframe.M5)] = last_m5
+                last_m5_ist = (
+                    last_m5.timestamp_ist.astimezone(IST_TZ)
+                    if last_m5.timestamp_ist.tzinfo
+                    else last_m5.timestamp_ist.replace(tzinfo=IST_TZ)
+                )
+                b5_start = _bucket_start_ist(last_m5_ist - timedelta(minutes=5), 5)
+                self._last_completed_m5_ts[sym] = b5_start
+                self._current_m5_bucket[sym] = (b5_start, float(last_m5.close))
+                if len(self._completed_m5_closes.get(sym, [])) >= 2:
+                    self._record_m5_crossover(sym, last_m5_ist)
+                loaded_any = True
+
+            agg_state = candle_aggregator.get_state(sym, Timeframe.M1) if hasattr(candle_aggregator, "get_state") else None
+            if agg_state is not None and getattr(agg_state, "ema_20", None):
+                self._m1_ema20.setdefault(sym, float(agg_state.ema_20))
+                self._m1_ema20_prev.setdefault(sym, float(agg_state.ema_20))
+
+            open_dirs = getattr(candle_aggregator, "_opening_bar_dirs", {}).get((sym, target_date))
+            if open_dirs:
+                self._opening_bars[(sym, target_date)] = list(open_dirs)
+
+            agg_adr = candle_aggregator.get_daily_adr_rupees(sym) if hasattr(candle_aggregator, "get_daily_adr_rupees") else None
+            if agg_adr and agg_adr > 0:
+                self.seed_daily_adr(sym, float(agg_adr))
+
+            agg_cpr = candle_aggregator.get_daily_cpr(sym) if hasattr(candle_aggregator, "get_daily_cpr") else None
+            if isinstance(agg_cpr, dict) and agg_cpr.get("bc") is not None and agg_cpr.get("tc") is not None:
+                self.seed_cpr(sym, float(agg_cpr["bc"]), float(agg_cpr["tc"]))
+
+            if loaded_any:
+                hydrated_count += 1
+        return hydrated_count
 
     def seed_timeframe_closes(self, sym: str, interval_min: int, closes: Sequence[float]) -> None:
         """Seeds closing price history for a given symbol and timeframe interval (e.g. 5, 15, 30, 60, 120, 240)."""
@@ -394,15 +478,14 @@ class Nifty50Scalper:
             return
 
         if self._is_flat_midday_cpr_chop(sym, candle.close, bar_ts):
-            await self._emit_funnel_log(
-                candle,
-                "EVAL",
-                False,
-                f"M1 scalp skipped: Flat midday chop inside CPR (Close={candle.close:.2f})",
-            )
+            chop_msg = f"Flat midday chop inside daily CPR (Close={candle.close:.2f})"
+            await self._emit_funnel_log(candle, "EVAL", False, f"M1 scalp skipped: {chop_msg}")
+            if (sym, bar_ts) not in self._logged_stock_keys:
+                self._remember_stock_log_key(sym, bar_ts)
+                await self._emit_funnel_log(candle, "STOCK", False, chop_msg)
             return
 
-        side = self._evaluate_scalp_side(sym, candle, bar_ts)
+        side, stock_reason = self._evaluate_scalp_side_with_reason(sym, candle, bar_ts)
         if side is None:
             if count_funnel:
                 ema_val = float(self._m1_ema20.get(sym, candle.close))
@@ -412,7 +495,21 @@ class Nifty50Scalper:
                     True,
                     f"M1 MTF MACD evaluated (EMA20={ema_val:.2f}, Close={candle.close:.2f})",
                 )
+            if (sym, bar_ts) not in self._logged_stock_keys:
+                self._remember_stock_log_key(sym, bar_ts)
+                await self._emit_funnel_log(candle, "STOCK", False, stock_reason)
             return
+
+        if not count_funnel:
+            ema_val = float(self._m1_ema20.get(sym, candle.close))
+            await self._emit_funnel_log(
+                candle,
+                "EVAL",
+                True,
+                f"M5 MTF MACD evaluated (EMA20={ema_val:.2f}, Close={candle.close:.2f})",
+            )
+        self._remember_stock_log_key(sym, bar_ts)
+        await self._emit_funnel_log(candle, "STOCK", True, stock_reason)
 
         entry = round(candle.close, 2)
         stop_loss, target_price, sl_dist, tp_dist = compute_adr_scaled_sl_tp(
@@ -559,8 +656,23 @@ class Nifty50Scalper:
             return True
         return False
 
+    def _remember_stock_log_key(self, sym: str, bar_ts: datetime) -> None:
+        if len(self._logged_stock_keys) > 10000:
+            self._logged_stock_keys.clear()
+        self._logged_stock_keys.add((sym, bar_ts))
+
     def _evaluate_scalp_side(self, sym: str, candle: Candle, bar_ts: datetime) -> Optional[Side]:
         """Confirms 1H/2H/4H + 30m MACD bias, 2 consecutive matching candles, and completed M5 MACD crossover."""
+        side, _ = self._evaluate_scalp_side_with_reason(sym, candle, bar_ts)
+        return side
+
+    def _evaluate_scalp_side_with_reason(
+        self,
+        sym: str,
+        candle: Candle,
+        bar_ts: datetime,
+    ) -> Tuple[Optional[Side], str]:
+        """Evaluates MTF MACD + 2-candle rule + completed M5 crossover and returns (Side | None, Stock reason)."""
         m1_hist = self._m1_history.get(sym)
         m5_hist = self._m5_history.get(sym)
 
@@ -585,35 +697,49 @@ class Nifty50Scalper:
         two_green = two_green_m1 or two_green_m5
         two_red = two_red_m1 or two_red_m5
         if two_green == two_red:  # Neither matched or ambiguous
-            return None
+            return None, "Waiting for 2 consecutive matching candles"
 
         candidate_side = Side.BUY if two_green else Side.SELL
 
-        # 1. Higher-Timeframe MACD alignment across 1H, 2H, 4H + 30m support
-        for interval_min in (30, 60, 120, 240):
+        # 1. Higher-Timeframe MACD alignment across 4H, 2H, 1H, and 30m
+        missing_tf: List[str] = []
+        mixed_tf: List[str] = []
+        for interval_min, tf_label in ((240, "4H"), (120, "2H"), (60, "1H"), (30, "30m")):
             closes = self._resampled_closes.get((sym, interval_min))
             if not closes or len(closes) < 2:
-                return None
+                missing_tf.append(tf_label)
+                continue
             snap = compute_macd(list(closes))
             if candidate_side == Side.BUY and not snap.is_bullish_aligned:
-                return None
-            if candidate_side == Side.SELL and not snap.is_bearish_aligned:
-                return None
+                mixed_tf.append(tf_label)
+            elif candidate_side == Side.SELL and not snap.is_bearish_aligned:
+                mixed_tf.append(tf_label)
+
+        if missing_tf:
+            return None, f"{'/'.join(missing_tf)} MACD warming up (< 2 bars)"
+        if mixed_tf:
+            return None, f"{'/'.join(mixed_tf)} MACD mixed"
 
         # 2. Confirming COMPLETED 5-minute (M5) MACD crossover (never mid-candle flickers)
         m5_completed = self._completed_m5_closes.get(sym)
         if not m5_completed or len(m5_completed) < 2:
-            return None
+            return None, "Waiting for completed M5 bars for MACD crossover"
         m5_snap = compute_macd(list(m5_completed))
         cross_rec = self._m5_crossover_side.get(sym)
-        if cross_rec is None or cross_rec[0] != candidate_side:
-            return None
+        if cross_rec is None:
+            return None, "Waiting for completed M5 MACD crossover"
+        if cross_rec[0] != candidate_side:
+            return None, f"M5 MACD crossover opposes {candidate_side.value} bias"
         if (bar_ts - cross_rec[1]).total_seconds() > 600:
-            return None
+            return None, "M5 MACD crossover expired (> 10m); awaiting fresh M5 cross"
 
-        if candidate_side == Side.BUY:
-            return Side.BUY if (m5_snap.crossed_bullish or m5_snap.macd > m5_snap.signal) else None
-        return Side.SELL if (m5_snap.crossed_bearish or m5_snap.macd < m5_snap.signal) else None
+        confirmed = (m5_snap.crossed_bullish or m5_snap.macd > m5_snap.signal) if candidate_side == Side.BUY else (
+            m5_snap.crossed_bearish or m5_snap.macd < m5_snap.signal
+        )
+        if not confirmed:
+            return None, f"Completed M5 MACD not aligned with {candidate_side.value}"
+
+        return candidate_side, f"Passed MTF MACD + 2-candle rule ({candidate_side.value} | 4H/2H/1H/30m + M5 aligned)"
 
     def _increment_funnel_counter(self, key: str) -> None:
         if self.strategy_runner is not None and hasattr(self.strategy_runner, "funnel_metrics"):
@@ -627,13 +753,19 @@ class Nifty50Scalper:
             if candle.timestamp_ist.tzinfo
             else candle.timestamp_ist.replace(tzinfo=IST_TZ)
         )
+        parent_idx = NIFTY_INDEX_SYMBOL
+        if self.strategy_runner is not None:
+            prof = getattr(self.strategy_runner, "profiles", {}).get(candle.tradingsymbol)
+            if prof is not None and getattr(prof, "parent_index", None):
+                parent_idx = prof.parent_index
+
         entry: Dict[str, Any] = {
             "id": str(uuid.uuid4()),
             "date_ist": bar_ist.date().isoformat(),
             "timestamp_ist": bar_ist.strftime("%H:%M:%S"),
             "full_timestamp_ist": bar_ist.isoformat(),
             "symbol": candle.tradingsymbol,
-            "parent_index": NIFTY_INDEX_SYMBOL,
+            "parent_index": parent_idx,
             "regime": SCALP_STRATEGY_NAME,
             "stage": stage,
             "passed": bool(passed),

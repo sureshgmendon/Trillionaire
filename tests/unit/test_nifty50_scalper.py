@@ -1278,3 +1278,136 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
     submitted = [r for r in (r1, r2) if r is not None]
     assert len(submitted) == 1
     assert om.has_active_or_pending_entry("TCS") is True
+
+
+@pytest.mark.asyncio
+async def test_nifty50_scalper_stock_stage_funnel_logs_and_midday_restart_ready(monkeypatch, tmp_path: Path):
+    """
+    Verifies:
+    1. Nifty50Scalper emits structured STOCK stage funnel logs (PASS & SKIP/BLOCK with plain-English reasons:
+       'Waiting for 2 consecutive matching candles', '4H/1H MACD mixed', 'Flat midday chop inside daily CPR',
+       'Waiting for completed M5 MACD crossover', and 'Passed MTF MACD + 2-candle rule') for Rs.750-Rs.5,000 stocks.
+    2. After mid-day boot warmup, the very first M1 candle evaluates with 4H MACD & ORH/ORL immediately ready.
+    """
+    from unittest.mock import MagicMock
+    from shared.enums import TradingMode
+    from trading_engine.brokers.kite.auth import KiteAuthManager
+    from trading_engine.data.candle_aggregator import CandleAggregator
+    from trading_engine.execution.paper_broker import PaperBroker
+    from trading_engine.strategy.live_runner import LiveStrategyRunner
+
+    monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
+    bus = EventBus()
+    captured_stock_logs: List[Dict[str, Any]] = []
+
+    async def _cap_log(evt: FunnelLogEvent):
+        if evt.log.get("stage") == "STOCK" and evt.log.get("regime") == "NIFTY50_SCALP":
+            captured_stock_logs.append(evt.log)
+
+    bus.subscribe(FunnelLogEvent, _cap_log)
+
+    runner = LiveStrategyRunner(
+        event_bus=bus,
+        profiles={
+            "RELIANCE": StockProfile(
+                tradingsymbol="RELIANCE",
+                instrument_token=738561,
+                parent_index="NIFTY ENERGY",
+                index_token=260105,
+                cluster_regime=ClusterRegime.TREND_MOMENTUM,
+                beta_5y=1.1,
+                adr_pct=2.2,
+                min_rvol_threshold=1.5,
+                atr_multiplier_sl=1.5,
+                atr_multiplier_tp=2.5,
+                oos_sharpe=1.4,
+                oos_profit_factor=1.6,
+                is_active=True,
+            )
+        },
+        sentinel_orchestrator=_DummySentinel(),
+    )
+    scalper = Nifty50Scalper(event_bus=bus, sentinel_orchestrator=_DummySentinel(), strategy_runner=runner)
+    scalper.seed_daily_adr("RELIANCE", 60.0)
+
+    # Case 1: Alternating red then green M1 bars -> 'Waiting for 2 consecutive matching candles'
+    _seed_mtf_bias(scalper, "RELIANCE", Side.BUY, m5_crossover=True)
+    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 10, 0, 3005.0, 3006.0, 2999.0, 3000.0)))
+    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 10, 1, 3000.0, 3006.0, 2999.0, 3005.0)))
+    assert any(not l["passed"] and "2 consecutive matching candles" in l["reason"] for l in captured_stock_logs)
+
+    # Case 2: Mixed higher timeframe MACD (1H bearish while 4H/2H/30m bullish) + 2 green bars -> '1H MACD mixed'
+    scalper.seed_timeframe_closes("RELIANCE", 60, _bearish_closes(start=3100.0))
+    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 10, 2, 3005.0, 3011.0, 3004.0, 3010.0)))
+    assert any(not l["passed"] and "MACD mixed" in l["reason"] and "1H" in l["reason"] for l in captured_stock_logs)
+
+    # Case 3: Flat midday chop inside daily CPR (>= 10:00 IST)
+    _seed_mtf_bias(scalper, "RELIANCE", Side.BUY, m5_crossover=True)
+    scalper.seed_cpr("RELIANCE", cpr_bottom=3000.0, cpr_top=3050.0)
+    scalper._m1_ema20["RELIANCE"] = 3015.0
+    scalper._m1_ema20_prev["RELIANCE"] = 3015.0
+    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 10, 3, 3011.0, 3017.0, 3010.0, 3015.0)))
+    assert any(not l["passed"] and "Flat midday chop" in l["reason"] for l in captured_stock_logs)
+
+    # Case 4: No M5 bullish crossover yet -> 'Waiting for completed M5 MACD crossover', then fresh turn-up cross -> 'Passed MTF MACD + 2-candle rule'
+    _seed_mtf_bias(scalper, "RELIANCE", Side.BUY, m5_crossover=False)
+    scalper._m5_crossover_side.pop("RELIANCE", None)
+    scalper._last_signal_at.pop("RELIANCE", None)
+    scalper._current_m5_bucket.pop("RELIANCE", None)
+    declining_m5 = [round(3100.0 - i * 1.5, 2) for i in range(30)]
+    m5_decl_start = _ist(10, 0) - timedelta(minutes=5 * len(declining_m5))
+    for idx, px in enumerate(declining_m5):
+        scalper._append_direct_tf_close("RELIANCE", 5, px, m5_decl_start + timedelta(minutes=5 * idx))
+    scalper._m5_crossover_side.pop("RELIANCE", None)
+    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 10, 6, 3051.0, 3056.0, 3050.0, 3055.0)))
+    assert any(not l["passed"] and "M5 MACD crossover" in l["reason"] for l in captured_stock_logs)
+
+    m5_turn_up = [3070.0, 3085.0, 3100.0]
+    for idx, px in enumerate(m5_turn_up):
+        scalper._append_direct_tf_close("RELIANCE", 5, px, _ist(10, 5) + timedelta(minutes=5 * idx))
+    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 10, 7, 3055.0, 3062.0, 3054.0, 3060.0)))
+    assert any(l["passed"] and "Passed MTF MACD + 2-candle rule" in l["reason"] for l in captured_stock_logs)
+    assert any(l["stage"] == "STOCK" and l["regime"] == "NIFTY50_SCALP" for l in runner.funnel_logs)
+
+    # Case 5: Mid-day TrillionaireEngine boot immediately hydrates 4H MACD & evaluates Bar #1 with STOCK log
+    boot_bus = EventBus()
+    trade_day = _ist(12, 30).date()
+    m1_bars = []
+    m5_bars = []
+    for day_off in range(5, -1, -1):
+        d = trade_day - timedelta(days=day_off if day_off < 4 else day_off + 2)
+        cur = datetime(d.year, d.month, d.day, 9, 15, tzinfo=IST_TZ)
+        end_dt = datetime(d.year, d.month, d.day, 15 if day_off > 0 else 12, 25 if day_off > 0 else 30, tzinfo=IST_TZ)
+        px = 2800.0 + (5 - day_off) * 15.0
+        while cur <= end_dt:
+            rec = {"date": cur, "open": round(px, 2), "high": round(px + 2.0, 2), "low": round(px - 1.0, 2), "close": round(px + 1.0, 2), "volume": 9000}
+            m1_bars.append(rec)
+            if (cur.minute - 15) % 5 == 0:
+                m5_bars.append(rec)
+            px += 0.08
+            cur += timedelta(minutes=1)
+
+    mock_kite = MagicMock()
+    mock_kite.historical_data.side_effect = (
+        lambda instrument_token, from_date, to_date, interval: (m1_bars if interval == "minute" else m5_bars)
+        if instrument_token == 738561
+        else []
+    )
+    mock_auth = MagicMock(spec=KiteAuthManager)
+    mock_auth.get_valid_access_token.return_value = "tok"
+    mock_auth.get_kite_client.return_value = mock_kite
+    mock_sync = MagicMock()
+    mock_sync.get_token.side_effect = lambda s: 738561 if s == "RELIANCE" else None
+
+    eng = TrillionaireEngine(
+        trading_mode=TradingMode.PAPER,
+        event_bus=boot_bus,
+        candle_aggregator=CandleAggregator(event_bus=boot_bus, data_dir=tmp_path),
+        auth_manager=mock_auth,
+        instrument_sync=mock_sync,
+        broker=PaperBroker(event_bus=boot_bus),
+    )
+    await eng.boot_premarket(trade_date=trade_day)
+    await boot_bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 12, 31, 2910.0, 2916.0, 2909.0, 2915.0)))
+    assert any(l["stage"] == "STOCK" and l["regime"] == "NIFTY50_SCALP" and l["symbol"] == "RELIANCE" for l in eng.strategy_runner.funnel_logs)
+

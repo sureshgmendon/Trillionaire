@@ -792,5 +792,204 @@ def test_kite_oauth_callback_flow(mock_engine_and_client):
         assert engine.data_feeder.value == "ZERODHA_KITE"
 
 
+@pytest.mark.asyncio
+async def test_midday_boot_hydrates_intraday_history_4h_macd_orh_orl_vwap_and_parquet(tmp_path: Path):
+    """
+    Simulates a mid-day restart at 12:45 IST and verifies engine.boot_premarket():
+    1. Fetches both M1 ('minute') and M5 ('5minute') bars across prior 5 days + today 09:15-12:44 IST.
+    2. Persists Float64 parquet files in data_dir across restarts.
+    3. Immediately warms 1m, 5m, 15m, 30m, 1H, 2H, 4H MACD waves in CandleAggregator & Nifty50Scalper.
+    4. Reconstructs true 09:15-09:30 IST ORH/ORL & session VWAP in LiveStrategyRunner.
+    """
+    from datetime import date, timedelta
+    import polars as pl
+    from trading_engine.brokers.kite.auth import KiteAuthManager
+
+    bus = EventBus()
+    agg = CandleAggregator(event_bus=bus, data_dir=tmp_path)
+    trade_day = date(2026, 6, 15)
+
+    def _build_multi_day_bars(step_min: int, base_price: float) -> list[dict]:
+        rows = []
+        # 5 prior sessions + today up to 12:44 IST
+        for day_offset in range(5, -1, -1):
+            d = trade_day - timedelta(days=day_offset if day_offset < 4 else day_offset + 2)
+            end_hour, end_min = (15, 29) if day_offset > 0 else (12, 44)
+            cur = datetime(d.year, d.month, d.day, 9, 15, tzinfo=IST_TZ)
+            end_dt = datetime(d.year, d.month, d.day, end_hour, end_min, tzinfo=IST_TZ)
+            px = base_price + (5 - day_offset) * 12.0
+            while cur <= end_dt:
+                # Special exact 09:15-09:29 ORH/ORL on today's session for deterministic assertion
+                if day_offset == 0 and cur.hour == 9 and 15 <= cur.minute < 30:
+                    op, hi, lo, cl = 1410.0, 1428.5, 1396.0, 1415.0
+                elif day_offset == 0:
+                    # Post-09:30 rally rises above ORH smoothly up to 1445 (must NOT overwrite 09:15-09:30 ORH!)
+                    step_inc = 0.05 if step_min == 1 else 0.25
+                    op = 1435.0
+                    hi = 1455.0
+                    lo = 1430.0
+                    cl = min(1445.0, 1435.0 + step_inc * ((cur.hour - 9) * 60 + cur.minute - 30) / max(1, step_min))
+                else:
+                    op, hi, lo, cl = px, px + 4.0, px - 3.0, px + 1.5
+                    px += 0.25 if step_min == 5 else 0.05
+                rows.append({
+                    "date": cur,
+                    "open": round(op, 2),
+                    "high": round(hi, 2),
+                    "low": round(lo, 2),
+                    "close": round(cl, 2),
+                    "volume": 10000,
+                })
+                cur += timedelta(minutes=step_min)
+        return rows
+
+    m1_stock = _build_multi_day_bars(1, 1340.0)
+    m5_stock = _build_multi_day_bars(5, 1340.0)
+    m1_idx = _build_multi_day_bars(1, 42000.0)
+    m5_idx = _build_multi_day_bars(5, 42000.0)
+
+    def _hist_side_effect(instrument_token, from_date, to_date, interval):
+        if instrument_token == 738561:
+            return m1_stock if interval == "minute" else m5_stock
+        if instrument_token == 260105:
+            return m1_idx if interval == "minute" else m5_idx
+        return []
+
+    mock_kite = MagicMock()
+    mock_kite.historical_data.side_effect = _hist_side_effect
+
+    mock_auth = MagicMock(spec=KiteAuthManager)
+    mock_auth.get_valid_access_token.return_value = "tok"
+    mock_auth.get_kite_client.return_value = mock_kite
+
+    mock_sync = MagicMock()
+    mock_sync.get_token.side_effect = lambda s: {"RELIANCE": 738561, "NIFTY ENERGY": 260105}.get(s)
+
+    engine = TrillionaireEngine(
+        trading_mode=TradingMode.PAPER,
+        event_bus=bus,
+        candle_aggregator=agg,
+        auth_manager=mock_auth,
+        instrument_sync=mock_sync,
+        broker=PaperBroker(event_bus=bus),
+    )
+
+    boot_res = await engine.boot_premarket(trade_date=trade_day)
+    assert boot_res["status"] == "booted"
+    assert boot_res["warmed_up_symbols"] >= 2
+
+    # 1. Parquet persistence with Float64 schema for both M1 and M5 archives
+    for fname in ("RELIANCE_1m.parquet", "RELIANCE_5m.parquet", "NIFTY_ENERGY_1m.parquet", "NIFTY_ENERGY_5m.parquet"):
+        p_file = tmp_path / fname
+        assert p_file.exists(), f"{fname} must be persisted to disk"
+        df = pl.read_parquet(p_file)
+        assert len(df) > 100
+        assert df["open"].dtype == pl.Float64
+        assert df["high"].dtype == pl.Float64
+        assert df["low"].dtype == pl.Float64
+        assert df["close"].dtype == pl.Float64
+        assert df["volume"].dtype == pl.Int64
+
+    # 2. Immediate 1m, 5m, 15m, 30m, 1H, 2H, 4H MACD warmup (zero 4H cold-start wait)
+    for tf_min in (1, 5, 15, 30, 60, 120, 240):
+        closes = agg.get_timeframe_closes("RELIANCE", tf_min)
+        assert len(closes) >= 10, f"Expected >= 10 hydrated closes for interval {tf_min}m, got {len(closes)}"
+        macd_snap = agg.get_macd("RELIANCE", tf_min)
+        assert macd_snap.macd != 0.0
+    assert len(engine.nifty50_scalper._resampled_closes[("RELIANCE", 240)]) >= 10
+    assert len(engine.nifty50_scalper._completed_m5_closes["RELIANCE"]) >= 50
+
+    # 3. Exact 09:15-09:30 IST ORH/ORL & true cumulative session VWAP on LiveStrategyRunner
+    assert agg.get_opening_range("RELIANCE") == (1428.5, 1396.0)
+    assert engine.strategy_runner._opening_ranges["RELIANCE"] == (1428.5, 1396.0)
+    m5_state = agg.get_state("RELIANCE", Timeframe.M5)
+    assert m5_state.current_trade_date == trade_day
+    assert m5_state.vwap_cum_vol > 0
+    sess_vwap = round(m5_state.vwap_cum_pv / m5_state.vwap_cum_vol, 2)
+    assert 1410.0 < sess_vwap < 1455.0
+    assert ("NIFTY ENERGY", Timeframe.M5) in engine.strategy_runner._latest_candles
+    assert engine.strategy_runner._latest_candles[("RELIANCE", Timeframe.M5)].close >= 1435.0
+
+
+def test_warmup_from_live_history_yfinance_fallback_and_restart_persistence(monkeypatch, tmp_path: Path):
+    """
+    Verifies yfinance fallback when Kite historical data is unavailable, Float64 parquet storage,
+    and full hydration (4H MACD + 09:15-09:30 ORH/ORL) when reloading from saved disk parquet on restart.
+    """
+    import sys
+    import types
+    from datetime import date, timedelta
+
+    trade_day = date(2026, 6, 15)
+
+    def _make_df(freq_min: int):
+        ts_list = []
+        opens, highs, lows, closes, vols = [], [], [], [], []
+        for day_offset in range(5, -1, -1):
+            d = trade_day - timedelta(days=day_offset if day_offset < 4 else day_offset + 2)
+            cur = datetime(d.year, d.month, d.day, 9, 15, tzinfo=IST_TZ)
+            end_dt = datetime(d.year, d.month, d.day, 15 if day_offset > 0 else 11, 25 if day_offset > 0 else 30, tzinfo=IST_TZ)
+            px = 2100.0 + (5 - day_offset) * 10.0
+            while cur <= end_dt:
+                ts_list.append(cur)
+                if day_offset == 0 and cur.hour == 9 and 15 <= cur.minute < 30:
+                    opens.append(2160.0)
+                    highs.append(2182.0)
+                    lows.append(2148.0)
+                    closes.append(2170.0)
+                else:
+                    opens.append(px)
+                    highs.append(px + 3.0)
+                    lows.append(px - 2.0)
+                    closes.append(px + 1.0)
+                    px += 0.2
+                vols.append(8000)
+                cur += timedelta(minutes=freq_min)
+
+        class _FakeHist:
+            def __init__(self):
+                self._rows = [
+                    (ts_list[i], {"Open": opens[i], "High": highs[i], "Low": lows[i], "Close": closes[i], "Volume": vols[i]})
+                    for i in range(len(ts_list))
+                ]
+
+            def __len__(self):
+                return len(self._rows)
+
+            def iterrows(self):
+                return iter(self._rows)
+
+        return _FakeHist()
+
+    class _FakeTicker:
+        def __init__(self, sym: str):
+            self.sym = sym
+
+        def history(self, period: str, interval: str, auto_adjust: bool = False):
+            return _make_df(1 if interval == "1m" else 5)
+
+    fake_yf = types.ModuleType("yfinance")
+    fake_yf.Ticker = _FakeTicker
+    monkeypatch.setitem(sys.modules, "yfinance", fake_yf)
+
+    # First boot: fetch via yfinance fallback & persist parquet
+    agg1 = CandleAggregator(event_bus=EventBus(), data_dir=tmp_path)
+    warmed1 = agg1.warmup_from_live_history(symbols=["INFY"], kite_client=None, days=5, save_to_parquet=True, trade_date=trade_day)
+    assert warmed1["INFY"]["data_source"] == "yfinance"
+    assert (tmp_path / "INFY_1m.parquet").exists()
+    assert (tmp_path / "INFY_5m.parquet").exists()
+    assert agg1.get_opening_range("INFY") == (2182.0, 2148.0)
+    assert len(agg1.get_timeframe_closes("INFY", 240)) >= 10
+
+    # Restart simulation: new CandleAggregator boots cleanly from persisted disk parquet
+    agg2 = CandleAggregator(event_bus=EventBus(), data_dir=tmp_path)
+    warmed2 = agg2.warmup_from_parquet(symbols=["INFY"], data_dir=tmp_path, fetch_live_fallback=False, trade_date=trade_day)
+    assert warmed2["INFY"]["source"] == "parquet"
+    assert agg2.get_opening_range("INFY") == (2182.0, 2148.0)
+    assert len(agg2.get_timeframe_closes("INFY", 240)) >= 10
+    assert agg2.get_macd("INFY", 240).macd != 0.0
+
+
+
 
 
