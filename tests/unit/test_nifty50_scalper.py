@@ -317,9 +317,9 @@ async def test_scalper_0918_start_mtf_macd_2bar_no_flat_ema_cpr_block(monkeypatc
     sell_sig = emitted[0]
     assert sell_sig.tradingsymbol == "TCS"
     assert sell_sig.side == Side.SELL
-    # Bucket 3 (Rs.3,000 - Rs.4,000): SL Rs.12 - Rs.15, TP Rs.24 - Rs.30
-    assert 12.0 <= round(sell_sig.stop_loss - sell_sig.entry_price, 2) <= 15.0
-    assert 24.0 <= round(sell_sig.entry_price - sell_sig.target_price, 2) <= 30.0
+    # Proportional breathing space SL (30%-40% ADR) & TP (25%-35% ADR)
+    assert 30.0 <= round(sell_sig.stop_loss - sell_sig.entry_price, 2) <= 40.0
+    assert 25.0 <= round(sell_sig.entry_price - sell_sig.target_price, 2) <= 35.0
 
     # 2) Unanimous 3 green 09:15-09:17 bars on RELIANCE -> triggers right at 09:18 IST even with flat EMA & inside CPR
     _seed_mtf_bias(scalper, "RELIANCE", Side.BUY, m5_crossover=True)
@@ -335,8 +335,8 @@ async def test_scalper_0918_start_mtf_macd_2bar_no_flat_ema_cpr_block(monkeypatc
     buy_sig = emitted[1]
     assert buy_sig.tradingsymbol == "RELIANCE"
     assert buy_sig.side == Side.BUY
-    assert 12.0 <= round(buy_sig.entry_price - buy_sig.stop_loss, 2) <= 15.0
-    assert 24.0 <= round(buy_sig.target_price - buy_sig.entry_price, 2) <= 30.0
+    assert 30.0 <= round(buy_sig.entry_price - buy_sig.stop_loss, 2) <= 40.0
+    assert 25.0 <= round(buy_sig.target_price - buy_sig.entry_price, 2) <= 35.0
 
 
 @pytest.mark.asyncio
@@ -357,8 +357,8 @@ async def test_no_15m_dual_break_early_exit_and_pure_mtf_macd_rules(monkeypatch)
 
     monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
     assert settings.enforce_top20_watchlist is False
-    assert settings.min_trade_price == 750.0
-    monkeypatch.setattr(settings, "max_trade_price", 5000.0)
+    assert settings.min_trade_price == 1000.0
+    assert settings.max_trade_price == 7000.0
     monkeypatch.setattr(settings, "min_daily_adr_rupees", 10.0)
 
     bus = EventBus()
@@ -481,13 +481,13 @@ async def test_no_15m_dual_break_early_exit_and_pure_mtf_macd_rules(monkeypatch)
     await bus.publish(CandleCloseEvent(candle=_candle("LT", Timeframe.M1, 10, 8, 4052, 4062, 4051, 4060, vwap=4040, rvol=0.2)))
     assert len(emitted) == 0
 
-    # Completed M5 close at 10:09 confirming M5 MACD bullish crossover -> fires cleanly for LT (Bucket 4 SL/TP)!
+    # Completed M5 close at 10:09 confirming M5 MACD bullish crossover -> fires cleanly for LT with proportional ADR SL/TP!
     await bus.publish(CandleCloseEvent(candle=_candle("LT", Timeframe.M1, 10, 9, 4060, 4068, 4059, 4066, vwap=4040, rvol=0.2)))
     assert len(emitted) == 1
     assert emitted[0].tradingsymbol == "LT"
     assert emitted[0].side == Side.BUY
-    assert 16.0 <= round(emitted[0].entry_price - emitted[0].stop_loss, 2) <= 20.0
-    assert 32.0 <= round(emitted[0].target_price - emitted[0].entry_price, 2) <= 40.0
+    assert 24.0 <= round(emitted[0].entry_price - emitted[0].stop_loss, 2) <= 32.0
+    assert 20.0 <= round(emitted[0].target_price - emitted[0].entry_price, 2) <= 28.0
 
     # After 14:15 IST cutoff -> blocked cleanly
     scalper._last_signal_at.clear()
@@ -996,8 +996,9 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
     assert sig.strategy_name == "MORNING_GAP_FILL"
     assert sig.side == Side.SELL
     assert sig.target_price < sig.entry_price
-    assert 6.0 <= sig.metadata["adr_sl_dist"] <= 7.0
-    assert 10.0 <= sig.metadata["adr_tp_dist"] <= 14.0
+    adr_sell = sig.metadata["adr_rupees"]
+    assert round(0.30 * adr_sell, 2) <= sig.metadata["adr_sl_dist"] <= round(0.40 * adr_sell, 2)
+    assert round(0.25 * adr_sell, 2) <= sig.metadata["adr_tp_dist"] <= round(0.35 * adr_sell, 2)
 
     # Toggle off suppresses MORNING_GAP_FILL on gap-down candidate
     runner.seed_prev_close("ICICIBANK", 1000.0)
@@ -1032,8 +1033,9 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
     assert sig_buy.strategy_name == "MORNING_GAP_FILL"
     assert sig_buy.side == Side.BUY
     assert sig_buy.target_price > sig_buy.entry_price
-    assert 6.0 <= sig_buy.metadata["adr_sl_dist"] <= 7.0
-    assert 10.0 <= sig_buy.metadata["adr_tp_dist"] <= 14.0
+    adr_buy = sig_buy.metadata["adr_rupees"]
+    assert round(0.30 * adr_buy, 2) <= sig_buy.metadata["adr_sl_dist"] <= round(0.40 * adr_buy, 2)
+    assert round(0.25 * adr_buy, 2) <= sig_buy.metadata["adr_tp_dist"] <= round(0.35 * adr_buy, 2)
 
     # Updated P&L Report columns: Product | Instruments | Qty | Entry | Target | LTP | SL | PL BAR | PL | CHG
     expected_prefix = ["Product", "Instruments", "Qty", "Entry", "Target", "LTP", "SL", "PL BAR", "PL", "CHG"]
@@ -1074,8 +1076,9 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
 async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(monkeypatch):
     """
     Verifies:
-    - Top-20 Nifty 50 watchlist & Rs.1,000-Rs.5,000 price gates (plus ADR >= max(Rs.10, 1.5x TP))
-    - 4 Price Buckets (Rs.1k-2k, 2k-3k, 3k-4k, 4k-5k) with 30%-50% ADR target scaling & Bucket 1 >= 0.35% SL
+    - Rs.1,000-Rs.7,000 price gates across all strategies & min daily breathing space ADR >= Rs.10.0
+    - Proportional breathing-space Target (25%-35% ADR; +3 to +5 pts on 10-15 pt ADR) & SL
+      (30%-40% ADR; -5 to -7 pts min floor on 10-15 pt ADR), scaling smoothly up to Rs.7,000
     - Hard 3.0x Zerodha MIS post-tax charges gate & single-trade notional cap Rs.2,50,000
     - Strict atomic 1-position-per-symbol duplicate lock across concurrent submissions
     """
@@ -1089,28 +1092,33 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
 
     assert len(TOP_20_NIFTY50_SYMBOLS) == 20
     assert settings.enforce_top20_watchlist is False
-    assert settings.min_trade_price == 750.0
+    assert settings.min_trade_price == 1000.0
+    assert settings.max_trade_price == 7000.0
+    assert settings.min_daily_adr_rupees == 10.0
     monkeypatch.setattr(settings, "enable_vision_filter", False)
-    monkeypatch.setattr(settings, "max_trade_price", 5000.0)
-    monkeypatch.setattr(settings, "min_daily_adr_rupees", 10.0)
 
-    # 1. 4 Price Bucket ADR-scaled checks (Bucket 1 starts at Rs.750)
-    sl_750, tp_750, sld_750, tpd_750 = compute_adr_scaled_sl_tp(850.0, Side.BUY, adr_rupees=28.0)
-    assert 6.0 <= sld_750 <= 7.0 and 10.0 <= tpd_750 <= 14.0
-    assert sl_750 == round(850.0 - sld_750, 2) and tp_750 == round(850.0 + tpd_750, 2)
+    # 1. Proportional breathing-space SL (30%-40% ADR, min 5.0 pts) & TP (25%-35% ADR) scaling Rs.1,000 -> Rs.7,000
+    sl_10, tp_10, sld_10, tpd_10 = compute_adr_scaled_sl_tp(1100.0, Side.BUY, adr_rupees=10.0)
+    assert 5.0 <= sld_10 <= 7.0 and 3.0 <= tpd_10 <= 5.0
+    assert sl_10 == round(1100.0 - sld_10, 2) and tp_10 == round(1100.0 + tpd_10, 2)
 
-    sl1, tp1, sld1, tpd1 = compute_adr_scaled_sl_tp(1800.0, Side.BUY, adr_rupees=30.0)
-    assert 6.0 <= sld1 <= 7.0 and sld1 >= round(1800.0 * 0.0035, 2)
-    assert 10.0 <= tpd1 <= 14.0 and tp1 - 1800.0 == tpd1
+    sl_15, tp_15, sld_15, tpd_15 = compute_adr_scaled_sl_tp(1200.0, Side.BUY, adr_rupees=15.0)
+    assert 5.0 <= sld_15 <= 7.0 and 3.0 <= tpd_15 <= 5.0
+    assert round(0.30 * 15.0, 2) <= sld_15 <= round(0.40 * 15.0, 2)
+    assert round(0.25 * 15.0, 2) <= tpd_15 <= round(0.35 * 15.0, 2)
 
-    _, _, sld2, tpd2 = compute_adr_scaled_sl_tp(2500.0, Side.SELL, adr_rupees=48.0)
-    assert 8.0 <= sld2 <= 11.0 and 16.0 <= tpd2 <= 22.0
+    _, _, sld1, tpd1 = compute_adr_scaled_sl_tp(1800.0, Side.BUY, adr_rupees=30.0)
+    assert round(0.30 * 30.0, 2) <= sld1 <= round(0.40 * 30.0, 2)
+    assert round(0.25 * 30.0, 2) <= tpd1 <= round(0.35 * 30.0, 2)
 
-    _, _, sld3, tpd3 = compute_adr_scaled_sl_tp(3500.0, Side.BUY, adr_rupees=68.0)
-    assert 12.0 <= sld3 <= 15.0 and 24.0 <= tpd3 <= 30.0
+    _, _, sld2, tpd2 = compute_adr_scaled_sl_tp(3500.0, Side.SELL, adr_rupees=68.0)
+    assert round(0.30 * 68.0, 2) <= sld2 <= round(0.40 * 68.0, 2)
+    assert round(0.25 * 68.0, 2) <= tpd2 <= round(0.35 * 68.0, 2)
 
-    _, _, sld4, tpd4 = compute_adr_scaled_sl_tp(4500.0, Side.BUY, adr_rupees=90.0)
-    assert 16.0 <= sld4 <= 20.0 and 32.0 <= tpd4 <= 40.0
+    _, _, sld3, tpd3 = compute_adr_scaled_sl_tp(6500.0, Side.BUY, adr_rupees=140.0)
+    assert round(0.30 * 140.0, 2) <= sld3 <= round(0.40 * 140.0, 2)
+    assert round(0.25 * 140.0, 2) <= tpd3 <= round(0.35 * 140.0, 2)
+    assert sld3 > sld2 > sld1 and tpd3 > tpd2 > tpd1
 
     # 2. Single-trade notional cap Rs.2,50,000 + 3.0x post-tax charges gate
     gatekeeper = PortfolioRiskGatekeeper(
@@ -1127,8 +1135,8 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
         parent_index="NIFTY BANK",
         side=Side.BUY,
         entry_price=1000.0,
-        stop_loss=994.0,  # SL = Rs.6 -> Bucket 1 SL
-        target_price=1012.0,  # Gross TP on 250 shares = Rs.3,000 vs ~Rs.100 charges (>= 3x!)
+        stop_loss=995.0,
+        target_price=1003.6,
         confidence=0.85,
         strategy_name="NIFTY50_SCALP",
         generated_at_ist=_ist(10, 0),
@@ -1136,7 +1144,6 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
     qty = gatekeeper.calculate_position_size(cap_sig)
     assert qty > 0 and qty * 1000.0 <= 250000.0
 
-    # Micro-target failing 3.0x estimated Zerodha charges is rejected cleanly (e.g. +Rs.0.50 target on Rs.2,000 stock)
     bad_tax_sig = Signal(
         signal_id="sig-bad-tax",
         tradingsymbol="HDFCBANK",
@@ -1144,14 +1151,14 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
         side=Side.BUY,
         entry_price=2000.0,
         stop_loss=1990.0,
-        target_price=2000.50,  # Gross TP = Rs.50 on 100 shares vs ~Rs.110 Zerodha charges (< 3x!)
+        target_price=2000.50,
         confidence=0.85,
         strategy_name="TREND_MOMENTUM",
         generated_at_ist=_ist(10, 0),
     )
     assert gatekeeper.calculate_position_size(bad_tax_sig) == 0
 
-    # 3. LiveStrategyRunner blocks < Rs.1,000, > Rs.5,000, non-Top-20, and ADR < 1.5x TP
+    # 3. LiveStrategyRunner & Nifty50Scalper enforce Rs.1,000-Rs.7,000 LTP range & min daily ADR Rs.10
     bus = EventBus()
     profiles = {
         "CANBK": StockProfile(
@@ -1199,6 +1206,21 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
             oos_profit_factor=1.6,
             is_active=True,
         ),
+        "BAJAJHLDNG": StockProfile(
+            tradingsymbol="BAJAJHLDNG",
+            instrument_token=78081,
+            parent_index="NIFTY BANK",
+            index_token=260105,
+            cluster_regime=ClusterRegime.TREND_MOMENTUM,
+            beta_5y=1.0,
+            adr_pct=2.0,
+            min_rvol_threshold=1.5,
+            atr_multiplier_sl=1.5,
+            atr_multiplier_tp=2.5,
+            oos_sharpe=1.4,
+            oos_profit_factor=1.6,
+            is_active=True,
+        ),
         "TCS": StockProfile(
             tradingsymbol="TCS",
             instrument_token=2953217,
@@ -1216,34 +1238,61 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
         ),
     }
     runner = LiveStrategyRunner(event_bus=bus, profiles=profiles)
-    runner.seed_daily_adr("ICICIBANK", 12.0)  # >= 10, but < 1.5 * 10 = 15 -> rejected by 1.5x TP room gate!
+    runner.seed_daily_adr("ICICIBANK", 8.5)  # Below min daily breathing space Rs.10 -> blocked
     runner.seed_opening_range("ICICIBANK", or_high=1195.0, or_low=1185.0)
+    runner.seed_opening_range("BAJAJHLDNG", or_high=6490.0, or_low=6420.0)
+    runner.seed_daily_adr("BAJAJHLDNG", 140.0)
     runner.seed_index_ema_20("NIFTY BANK", 48000.0)
     runner._latest_candles[("NIFTY BANK", Timeframe.M5)] = _candle(
         "NIFTY BANK", Timeframe.M5, 10, 5, 48100.0, 48200.0, 48050.0, 48180.0, vwap=48100.0
     )
 
+    # Sub-1000 rejected cleanly
     assert await runner.on_candle_close(
-        CandleCloseEvent(candle=_candle("CANBK", Timeframe.M5, 10, 5, 114.0, 116.0, 113.0, 115.5, vwap=114.0, atr_14=1.5))
+        CandleCloseEvent(candle=_candle("CANBK", Timeframe.M5, 10, 5, 845.0, 855.0, 840.0, 850.0, vwap=845.0, atr_14=5.0))
     ) is None
     assert await runner.on_candle_close(
         CandleCloseEvent(candle=_candle("ICICIBANK", Timeframe.M5, 10, 5, 1192.0, 1202.0, 1191.0, 1200.0, vwap=1190.0, atr_14=4.0))
     ) is None
-    assert any("< 1.5x Target" in log["reason"] for log in runner.funnel_logs if log["symbol"] == "ICICIBANK")
+    assert any("below min Rs.10.00" in log["reason"] for log in runner.funnel_logs if log["symbol"] == "ICICIBANK")
 
-    # Above Rs.5,000 high-price stock banned, and non-Top-20 SBIN (Rs.815 >= 750) allowed by default
+    # Above Rs.7,000 high-price stock rejected cleanly
     assert await runner.on_candle_close(
-        CandleCloseEvent(candle=_candle("MARUTI", Timeframe.M5, 10, 5, 12450.0, 12550.0, 12400.0, 12500.0, vwap=12400.0))
+        CandleCloseEvent(candle=_candle("MARUTI", Timeframe.M5, 10, 5, 7450.0, 7550.0, 7400.0, 7500.0, vwap=7400.0))
     ) is None
 
-    # Stock >= Rs.1,000 with ADR = Rs.30.0 (30*0.4=12.0 TP in Bucket 1; 30 >= 1.5*12=18) fires cleanly
-    runner.seed_daily_adr("ICICIBANK", 30.0)
+    # Rs.6,500 stock (within Rs.1,000-Rs.7,000 ceiling) fires cleanly with proportional 25%-35% TP & 30%-40% SL
+    sig_bajaj = await runner.on_candle_close(
+        CandleCloseEvent(candle=_candle("BAJAJHLDNG", Timeframe.M5, 10, 5, 6495.0, 6525.0, 6490.0, 6500.0, vwap=6460.0, atr_14=20.0))
+    )
+    assert sig_bajaj is not None
+    assert round(0.30 * 140.0, 2) <= sig_bajaj.metadata["adr_sl_dist"] <= round(0.40 * 140.0, 2)
+    assert round(0.25 * 140.0, 2) <= sig_bajaj.metadata["adr_tp_dist"] <= round(0.35 * 140.0, 2)
+
+    # Stock >= Rs.1,000 with minimum breathing space ADR = Rs.12.0 fires with +3 to +5 TP & -5 to -7 SL
+    runner.seed_daily_adr("ICICIBANK", 12.0)
     sig_icici = await runner.on_candle_close(
         CandleCloseEvent(candle=_candle("ICICIBANK", Timeframe.M5, 10, 5, 1192.0, 1202.0, 1191.0, 1200.0, vwap=1190.0, atr_14=4.0))
     )
     assert sig_icici is not None
-    assert 6.0 <= round(sig_icici.entry_price - sig_icici.stop_loss, 2) <= 7.0
-    assert round(sig_icici.target_price - sig_icici.entry_price, 2) == 12.0
+    assert 5.0 <= round(sig_icici.entry_price - sig_icici.stop_loss, 2) <= 7.0
+    assert 3.0 <= round(sig_icici.target_price - sig_icici.entry_price, 2) <= 5.0
+
+    # NIFTY50_SCALP also evaluates Rs.1,000-Rs.7,000 (fires at Rs.6,500 and blocks > Rs.7,000)
+    monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
+    scalper = Nifty50Scalper(event_bus=bus, sentinel_orchestrator=_DummySentinel(), strategy_runner=runner)
+    scalper.seed_daily_adr("BAJAJHLDNG", 140.0)
+    for interval_min in (30, 60, 120, 240):
+        scalper.seed_timeframe_closes("BAJAJHLDNG", interval_min, _bullish_closes(start=6350.0, count=40, step=2.5))
+    m5_cross = [round(6530.0 - i * 1.2, 2) for i in range(30)] + [6500.0, 6508.0]
+    for idx, px in enumerate(m5_cross):
+        scalper._append_direct_tf_close("BAJAJHLDNG", 5, px, _ist(10, 0) - timedelta(minutes=5 * (len(m5_cross) - 1 - idx)))
+    await bus.publish(CandleCloseEvent(candle=_candle("BAJAJHLDNG", Timeframe.M1, 10, 8, 6480.0, 6495.0, 6478.0, 6490.0, vwap=6460.0)))
+    await bus.publish(CandleCloseEvent(candle=_candle("BAJAJHLDNG", Timeframe.M1, 10, 9, 6490.0, 6508.0, 6488.0, 6500.0, vwap=6460.0)))
+    assert len(scalper.emitted_signals) == 1
+    assert scalper.emitted_signals[0].tradingsymbol == "BAJAJHLDNG"
+    assert round(0.30 * 140.0, 2) <= scalper.emitted_signals[0].metadata["adr_sl_dist"] <= round(0.40 * 140.0, 2)
+    assert round(0.25 * 140.0, 2) <= scalper.emitted_signals[0].metadata["adr_tp_dist"] <= round(0.35 * 140.0, 2)
 
     # 4. Atomic 1-position-per-symbol duplicate lock prevents concurrent same-second duplicate orders
     om = OrderManager(event_bus=bus, broker=PaperBroker(event_bus=bus), risk_gatekeeper=gatekeeper)

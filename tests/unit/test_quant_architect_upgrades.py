@@ -298,7 +298,8 @@ async def test_lunch_volume_filter_and_strategy_toggles(monkeypatch):
     monkeypatch.setattr(settings, "enable_lunch_volume_filter", True)
     monkeypatch.setattr(settings, "enable_trend_strategy", True)
     assert settings.enforce_top20_watchlist is False
-    assert settings.min_trade_price == 750.0
+    assert settings.min_trade_price == 1000.0
+    assert settings.max_trade_price == 7000.0
     monkeypatch.setattr(settings, "entry_start_time_ist", "09:25")
 
     profile = StockProfile(
@@ -318,7 +319,7 @@ async def test_lunch_volume_filter_and_strategy_toggles(monkeypatch):
     )
     bus = EventBus()
     runner = LiveStrategyRunner(event_bus=bus, profiles=[profile])
-    runner.seed_opening_range("SBIN", or_high=810.0, or_low=800.0)
+    runner.seed_opening_range("SBIN", or_high=1810.0, or_low=1800.0)
 
     def _seed_idx(dt_val: datetime):
         runner._index_ema_20["NIFTY BANK"] = 48000.0
@@ -346,14 +347,14 @@ async def test_lunch_volume_filter_and_strategy_toggles(monkeypatch):
                 tradingsymbol="SBIN",
                 timeframe=Timeframe.M5,
                 timestamp_ist=lunch_dt,
-                open=812.0,
-                high=816.0,
-                low=811.0,
-                close=815.0,
+                open=1812.0,
+                high=1816.0,
+                low=1811.0,
+                close=1815.0,
                 volume=40000,
-                vwap=808.0,
-                ema_200=802.0,
-                atr_14=4.0,
+                vwap=1808.0,
+                ema_200=1802.0,
+                atr_14=6.0,
                 rvol=1.4,
             )
         )
@@ -371,14 +372,14 @@ async def test_lunch_volume_filter_and_strategy_toggles(monkeypatch):
                 tradingsymbol="SBIN",
                 timeframe=Timeframe.M5,
                 timestamp_ist=lunch_dt2,
-                open=812.0,
-                high=818.0,
-                low=811.5,
-                close=817.0,
+                open=1812.0,
+                high=1818.0,
+                low=1811.5,
+                close=1817.0,
                 volume=95000,
-                vwap=809.0,
-                ema_200=802.0,
-                atr_14=4.0,
+                vwap=1809.0,
+                ema_200=1802.0,
+                atr_14=6.0,
                 rvol=2.4,
             )
         )
@@ -395,14 +396,14 @@ async def test_lunch_volume_filter_and_strategy_toggles(monkeypatch):
                 tradingsymbol="SBIN",
                 timeframe=Timeframe.M5,
                 timestamp_ist=early_dt,
-                open=812.0,
-                high=818.0,
-                low=811.5,
-                close=817.0,
+                open=1812.0,
+                high=1818.0,
+                low=1811.5,
+                close=1817.0,
                 volume=95000,
-                vwap=809.0,
-                ema_200=802.0,
-                atr_14=4.0,
+                vwap=1809.0,
+                ema_200=1802.0,
+                atr_14=6.0,
                 rvol=2.4,
             )
         )
@@ -419,14 +420,14 @@ async def test_lunch_volume_filter_and_strategy_toggles(monkeypatch):
                 tradingsymbol="SBIN",
                 timeframe=Timeframe.M5,
                 timestamp_ist=mid_dt,
-                open=812.0,
-                high=818.0,
-                low=811.5,
-                close=817.0,
+                open=1812.0,
+                high=1818.0,
+                low=1811.5,
+                close=1817.0,
                 volume=95000,
-                vwap=809.0,
-                ema_200=802.0,
-                atr_14=4.0,
+                vwap=1809.0,
+                ema_200=1802.0,
+                atr_14=6.0,
                 rvol=2.4,
             )
         )

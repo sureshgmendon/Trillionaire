@@ -87,11 +87,11 @@ class Settings(BaseSettings):
         description="Restrict live/paper trading strictly to the Top 20 Nifty 50 Trade Book watchlist",
     )
     min_trade_price: float = Field(
-        default=750.0,
+        default=1000.0,
         description="Minimum stock share price (INR) allowed across all trading strategies",
     )
     max_trade_price: float = Field(
-        default=5000.0,
+        default=7000.0,
         description="Maximum stock share price (INR) allowed across all trading strategies",
     )
     min_daily_adr_rupees: float = Field(

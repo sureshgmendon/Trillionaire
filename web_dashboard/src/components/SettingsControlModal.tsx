@@ -58,8 +58,8 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
   const [capitalTier, setCapitalTier] = useState<string>("TIER_0_PAPER");
   const [allocatedCapital, setAllocatedCapital] = useState<string>("500000");
   const [riskPerTradePct, setRiskPerTradePct] = useState<string>("0.5");
-  const [minTradePrice, setMinTradePrice] = useState<string>("750");
-  const [maxTradePrice, setMaxTradePrice] = useState<string>("5000");
+  const [minTradePrice, setMinTradePrice] = useState<string>("1000");
+  const [maxTradePrice, setMaxTradePrice] = useState<string>("7000");
   const [minDailyAdrRupees, setMinDailyAdrRupees] = useState<string>("10");
   const [enforceTop20Watchlist, setEnforceTop20Watchlist] = useState(false);
   const [enableProfitLock, setEnableProfitLock] = useState(true);
@@ -113,8 +113,8 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           setCapitalTier(data.active_capital_tier);
           setAllocatedCapital(String(data.allocated_capital ?? 500000));
           setRiskPerTradePct(String(data.risk_per_trade_pct ?? 0.5));
-          setMinTradePrice(String(data.min_trade_price ?? 750));
-          setMaxTradePrice(String(data.max_trade_price ?? 5000));
+          setMinTradePrice(String(data.min_trade_price ?? 1000));
+          setMaxTradePrice(String(data.max_trade_price ?? 7000));
           setMinDailyAdrRupees(String(data.min_daily_adr_rupees ?? 10));
           setEnforceTop20Watchlist(data.enforce_top20_watchlist ?? false);
           setEnableProfitLock(data.enable_profit_lock ?? true);
@@ -504,7 +504,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                         {
                           key: "enforce_top20_watchlist",
                           label: "Restrict to Top-20 Nifty 50 Watchlist",
-                          desc: "When OFF (default), scans all 100 universe stocks priced ₹750–₹5,000; turn ON to trade strictly Top 20 Nifty 50 stocks.",
+                          desc: "When OFF (default), scans all 100 universe stocks priced ₹1,000–₹7,000; turn ON to trade strictly Top 20 Nifty 50 stocks.",
                           val: enforceTop20Watchlist,
                           setter: setEnforceTop20Watchlist,
                         },

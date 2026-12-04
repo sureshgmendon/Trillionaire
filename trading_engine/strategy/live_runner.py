@@ -49,33 +49,29 @@ def compute_adr_scaled_sl_tp(
     adr_rupees: float,
 ) -> Tuple[float, float, float, float]:
     """
-    Computes 4-bucket LTP stop-loss and 30%-50% ADR-scaled rupee target:
-    - Bucket 1 (Rs.750 - Rs.2,000): SL -Rs.6 to -Rs.7 (>= 0.35%), TP +Rs.10 to +Rs.14
-    - Bucket 2 (Rs.2,000 - Rs.3,000): SL -Rs.8 to -Rs.11, TP +Rs.16 to +Rs.22
-    - Bucket 3 (Rs.3,000 - Rs.4,000): SL -Rs.12 to -Rs.15, TP +Rs.24 to +Rs.30
-    - Bucket 4 (Rs.4,000 - Rs.5,000): SL -Rs.16 to -Rs.20, TP +Rs.32 to +Rs.40
+    Computes proportional Target and Stop-Loss distances from each stock's daily breathing space
+    (adr_points) and LTP (across Rs.1,000 - Rs.7,000):
+    - Target (TP): 25% - 35% of daily breathing space (e.g. +3 to +5 pts on 10-15 pt ADR),
+      scaling smoothly as LTP and daily breathing space expand.
+    - Stop-Loss (SL): 30% - 40% of daily breathing space with a minimum 5.0-point floor
+      (e.g. -5 to -7 pts on 10-15 pt ADR), never setting tight sub-1-point noise stops.
     Returns (stop_loss_price, target_price, sl_rupees, tp_rupees).
     """
     px = float(entry_price)
-    if px < 2000.0:
-        sl_min, sl_max, tp_min, tp_max = 6.0, 7.0, 10.0, 14.0
-    elif px < 3000.0:
-        sl_min, sl_max, tp_min, tp_max = 8.0, 11.0, 16.0, 22.0
-    elif px < 4000.0:
-        sl_min, sl_max, tp_min, tp_max = 12.0, 15.0, 24.0, 30.0
-    else:
-        sl_min, sl_max, tp_min, tp_max = 16.0, 20.0, 32.0, 40.0
-
-    # Target = 40% midpoint of 30%-50% daily ADR clamped within bucket [tp_min, tp_max]
     adr = max(0.0, float(adr_rupees or 0.0))
-    raw_tp = 0.40 * adr if adr > 0 else tp_min
-    tp_dist = round(max(tp_min, min(tp_max, raw_tp)), 2)
+    if adr <= 0.0:
+        adr = max(10.0, round(px * 0.015, 2))
 
-    span = max(0.01, tp_max - tp_min)
-    w = max(0.0, min(1.0, (tp_dist - tp_min) / span))
-    sl_dist = round(sl_min + w * (sl_max - sl_min), 2)
-    if px < 2000.0:
-        sl_dist = round(max(sl_dist, min(sl_max, round(px * 0.0035, 2))), 2)
+    # Normalize LTP across Rs.1,000 - Rs.7,000 range -> [0.0 .. 1.0]
+    ltp_norm = min(1.0, max(0.0, (px - 1000.0) / 6000.0))
+
+    # Target: 30% at Rs.1,000 -> 35% at Rs.7,000 (within 25%-35% of daily breathing space)
+    tp_ratio = 0.30 + 0.05 * ltp_norm
+    tp_dist = round(max(3.0, adr * tp_ratio), 2)
+
+    # Stop-Loss: 35% at Rs.1,000 -> 40% at Rs.7,000 (within 30%-40% of daily breathing space, min 5.0 pts)
+    sl_ratio = 0.35 + 0.05 * ltp_norm
+    sl_dist = round(max(5.0, adr * sl_ratio), 2)
 
     if side == Side.BUY:
         sl = max(0.05, round(px - sl_dist, 2))
@@ -351,9 +347,9 @@ class LiveStrategyRunner:
             await self._record_funnel_log(candle, profile, "EVAL", False, skip_msg)
             return None
 
-        # Price Range Gate (Rs.750 - Rs.5,000)
-        min_price = float(getattr(settings, "min_trade_price", 750.0))
-        max_price = float(getattr(settings, "max_trade_price", 5000.0))
+        # Price Range Gate (Rs.1,000 - Rs.7,000)
+        min_price = float(getattr(settings, "min_trade_price", 1000.0))
+        max_price = float(getattr(settings, "max_trade_price", 7000.0))
         if float(candle.close) < min_price or float(candle.close) > max_price:
             skip_msg = f"Skipped: Price Rs.{candle.close:.2f} outside [Rs.{min_price:.2f}, Rs.{max_price:.2f}]"
             logger.debug(f"[PRICE FILTER] {sym} {skip_msg}")

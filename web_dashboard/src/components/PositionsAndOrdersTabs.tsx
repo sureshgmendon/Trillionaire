@@ -101,10 +101,10 @@ function formatIstTime(iso?: string): string {
 
 function getLegRole(ord: Order): { label: "EXIT" | "CANCELLED" | "ENTRY"; rank: number } {
   if (ord.status === "CANCELLED") {
-    return { label: "CANCELLED", rank: 1 };
+    return { label: "CANCELLED", rank: 0 };
   }
   if (ord.is_exit) {
-    return { label: "EXIT", rank: 0 };
+    return { label: "EXIT", rank: 1 };
   }
   return { label: "ENTRY", rank: 2 };
 }
@@ -129,9 +129,8 @@ function groupExecutedOrdersByStock(orders: Order[]): StockExecutedGroup[] {
   const groups: StockExecutedGroup[] = [];
   for (const [symbol, rawLegs] of Array.from(bySymbol.entries())) {
     const legs = rawLegs.slice().sort((a, b) => {
-      const aExit = a.is_exit || a.status === "CANCELLED" ? 1 : 0;
-      const bExit = b.is_exit || b.status === "CANCELLED" ? 1 : 0;
-      if (aExit !== bExit) return aExit - bExit;
+      const rankDiff = getLegRole(a).rank - getLegRole(b).rank;
+      if (rankDiff !== 0) return rankDiff;
       return new Date(a.created_at_ist).getTime() - new Date(b.created_at_ist).getTime();
     });
 
@@ -821,7 +820,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                         </td>
                       </tr>
 
-                      {/* Chronological Rows Inside This Unified Stock Block (Entries First -> Exits/Cancelled) */}
+                      {/* Stacked Order Group Rows (Top: Cancelled -> Middle: Exit -> Bottom: Entry) */}
                       {!isCollapsed &&
                         grp.legs.map((ord) => {
                           const isBuy = ord.side === "BUY";

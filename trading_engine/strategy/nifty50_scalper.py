@@ -1,7 +1,7 @@
 """
 Trillionaire Trading Engine - Pure Multi-Timeframe MACD Scalp Engine (NIFTY50_SCALP)
 Runs independently of the main M5 LiveStrategyRunner when settings.enable_nifty50_scalp is enabled:
-- Evaluates all active universe stocks meeting min_trade_price (>= Rs.750) and min_daily_adr_rupees (>= Rs.10),
+- Evaluates all active universe stocks meeting min_trade_price (>= Rs.1,000) through max_trade_price (<= Rs.7,000) and min_daily_adr_rupees (>= Rs.10),
   without RVOL/volume, NIFTY 50 index alignment, EMA(200), or before-10:00 flat-EMA/CPR blockers.
 - Active entry window: 09:18 IST (after first 3 unanimous M1 bars, else 09:20 IST) through 14:15 IST.
 - Entry trigger: Higher-timeframe 1H/2H/4H + 30m MACD bias + 2 consecutive matching candles
@@ -435,8 +435,8 @@ class Nifty50Scalper:
         if count_funnel:
             self._increment_funnel_counter("candles_evaluated")
 
-        min_price = float(getattr(settings, "min_trade_price", 750.0))
-        max_price = float(getattr(settings, "max_trade_price", 5000.0))
+        min_price = float(getattr(settings, "min_trade_price", 1000.0))
+        max_price = float(getattr(settings, "max_trade_price", 7000.0))
         ltp = self._get_latest_price(sym, candle.close)
         if ltp < min_price or ltp > max_price:
             await self._emit_funnel_log(
