@@ -49,12 +49,13 @@ def compute_adr_scaled_sl_tp(
     adr_rupees: float,
 ) -> Tuple[float, float, float, float]:
     """
-    Computes proportional Target and Stop-Loss distances from each stock's daily breathing space
-    (adr_points) and LTP (across Rs.1,000 - Rs.7,000):
-    - Target (TP): 25% - 35% of daily breathing space (e.g. +3 to +5 pts on 10-15 pt ADR),
-      scaling smoothly as LTP and daily breathing space expand.
-    - Stop-Loss (SL): 30% - 40% of daily breathing space with a minimum 5.0-point floor
-      (e.g. -5 to -7 pts on 10-15 pt ADR), never setting tight sub-1-point noise stops.
+    Computes positive Reward-to-Risk Target & Stop-Loss distances from each stock's
+    daily breathing space (adr_points) and LTP (across Rs.1,000 - Rs.7,000):
+    - Target (TP): 15% - 20% of daily breathing space (0.15 at Rs.1,000 -> 0.20 at Rs.7,000,
+      minimum floor Rs.3.00; e.g. +Rs.3 to +Rs.5 on 10-15 pt movers, +Rs.8 to +Rs.10 on Rs.50 movers).
+    - Stop-Loss (SL): 10% - 14% of daily breathing space (0.10 at Rs.1,000 -> 0.14 at Rs.7,000,
+      minimum floor Rs.2.00; e.g. -Rs.2 to -Rs.3 on 10-15 pt movers, -Rs.5 to -Rs.6 on Rs.50 movers).
+    Guarantees TP > SL (~1.4x - 1.5x reward-to-risk).
     Returns (stop_loss_price, target_price, sl_rupees, tp_rupees).
     """
     px = float(entry_price)
@@ -65,13 +66,17 @@ def compute_adr_scaled_sl_tp(
     # Normalize LTP across Rs.1,000 - Rs.7,000 range -> [0.0 .. 1.0]
     ltp_norm = min(1.0, max(0.0, (px - 1000.0) / 6000.0))
 
-    # Target: 30% at Rs.1,000 -> 35% at Rs.7,000 (within 25%-35% of daily breathing space)
-    tp_ratio = 0.30 + 0.05 * ltp_norm
+    # Target: 15% at Rs.1,000 -> 20% at Rs.7,000 (minimum Rs.3.00)
+    tp_ratio = 0.15 + 0.05 * ltp_norm
     tp_dist = round(max(3.0, adr * tp_ratio), 2)
 
-    # Stop-Loss: 35% at Rs.1,000 -> 40% at Rs.7,000 (within 30%-40% of daily breathing space, min 5.0 pts)
-    sl_ratio = 0.35 + 0.05 * ltp_norm
-    sl_dist = round(max(5.0, adr * sl_ratio), 2)
+    # Stop-Loss: 10% at Rs.1,000 -> 14% at Rs.7,000 (minimum Rs.2.00)
+    sl_ratio = 0.10 + 0.04 * ltp_norm
+    sl_dist = round(max(2.0, adr * sl_ratio), 2)
+
+    # Enforce strict positive Reward-to-Risk (TP > SL)
+    if tp_dist <= sl_dist:
+        tp_dist = round(sl_dist * 1.45, 2)
 
     if side == Side.BUY:
         sl = max(0.05, round(px - sl_dist, 2))
@@ -119,6 +124,7 @@ class LiveStrategyRunner:
         # Previous session closes & per-session opens for MORNING_GAP_FILL
         self._prev_closes: Dict[str, float] = {}
         self._daily_adr_rupees: Dict[str, float] = {}
+        self._daily_high_low: Dict[Tuple[str, date], Tuple[float, float]] = {}
         self._session_opens: Dict[Tuple[str, date], float] = {}
         self._gap_fill_triggered: set[Tuple[str, date]] = set()
         # CPR levels: symbol -> (cpr_bottom, cpr_top)
@@ -251,6 +257,13 @@ class LiveStrategyRunner:
         tick_time = tick_ist.time()
         if tick_time >= time(9, 15):
             self._session_opens.setdefault((sym, tick_ist.date()), float(tick.ltp))
+            if tick.ltp > 0:
+                hl_key = (sym, tick_ist.date())
+                prev_hl = self._daily_high_low.get(hl_key)
+                if prev_hl is None:
+                    self._daily_high_low[hl_key] = (float(tick.ltp), float(tick.ltp))
+                else:
+                    self._daily_high_low[hl_key] = (max(prev_hl[0], float(tick.ltp)), min(prev_hl[1], float(tick.ltp)))
         # Track 09:15 - 09:30 Opening Range
         if time(9, 15) <= tick_time <= time(9, 30):
             current_or = self._opening_ranges.get(sym)
@@ -260,6 +273,49 @@ class LiveStrategyRunner:
                 or_h = max(current_or[0], tick.ltp)
                 or_l = min(current_or[1], tick.ltp)
                 self._opening_ranges[sym] = (or_h, or_l)
+
+    def _update_daily_high_low(self, sym: str, trade_date: date, high: float, low: float) -> None:
+        if high <= 0 or low <= 0:
+            return
+        key = (sym, trade_date)
+        prev = self._daily_high_low.get(key)
+        if prev is None:
+            self._daily_high_low[key] = (float(high), float(low))
+        else:
+            self._daily_high_low[key] = (max(prev[0], float(high)), min(prev[1], float(low)))
+
+    def _compute_swing_metrics(
+        self,
+        sym: str,
+        price: float,
+        profile: Optional[StockProfile] = None,
+        candle: Optional[Candle] = None,
+    ) -> Dict[str, float]:
+        if candle is not None:
+            bar_dt = (
+                candle.timestamp_ist.astimezone(IST_TZ)
+                if candle.timestamp_ist.tzinfo
+                else candle.timestamp_ist.replace(tzinfo=IST_TZ)
+            )
+            bar_date = bar_dt.date()
+        else:
+            bar_date = datetime.now(IST_TZ).date()
+
+        hl = self._daily_high_low.get((sym, bar_date))
+        if hl is not None:
+            today_range = max(0.0, float(hl[0]) - float(hl[1]))
+        elif candle is not None:
+            today_range = max(0.0, float(candle.high) - float(candle.low))
+        else:
+            today_range = 0.0
+
+        adr_points = self._resolve_daily_adr_rupees(sym, price, profile, candle)
+        swing_used_pct = round((today_range / adr_points) * 100.0, 2) if adr_points > 0 else 0.0
+        return {
+            "adr_points": round(adr_points, 2),
+            "today_range": round(today_range, 2),
+            "swing_used_pct": swing_used_pct,
+        }
 
     async def _record_funnel_log(
         self,
@@ -275,6 +331,12 @@ class LiveStrategyRunner:
             if candle.timestamp_ist.tzinfo
             else candle.timestamp_ist.replace(tzinfo=IST_TZ)
         )
+        swing_metrics = self._compute_swing_metrics(
+            candle.tradingsymbol,
+            float(candle.close),
+            profile,
+            candle,
+        )
         entry: Dict[str, Any] = {
             "id": str(uuid.uuid4()),
             "date_ist": bar_ist.date().isoformat(),
@@ -289,6 +351,9 @@ class LiveStrategyRunner:
             "vwap": round(float(candle.vwap), 2) if candle.vwap is not None else None,
             "ema200": round(float(candle.ema_200), 2) if candle.ema_200 is not None else None,
             "rvol": round(float(candle.rvol), 2) if candle.rvol is not None else 0.0,
+            "adr_points": swing_metrics["adr_points"],
+            "today_range": swing_metrics["today_range"],
+            "swing_used_pct": swing_metrics["swing_used_pct"],
             "reason": reason,
         }
         self.funnel_logs.append(entry)
@@ -309,6 +374,12 @@ class LiveStrategyRunner:
 
         # Cache candle
         self._latest_candles[(sym, tf)] = candle
+        bar_ist_dt = (
+            candle.timestamp_ist.astimezone(IST_TZ)
+            if candle.timestamp_ist.tzinfo
+            else candle.timestamp_ist.replace(tzinfo=IST_TZ)
+        )
+        self._update_daily_high_low(sym, bar_ist_dt.date(), float(candle.high), float(candle.low))
 
         # Maintain incremental EMA(20)
         alpha_20 = 2.0 / (20 + 1)
@@ -411,6 +482,18 @@ class LiveStrategyRunner:
             True,
             f"Evaluated M5 bar ({profile.cluster_regime.value} | RVOL={float(candle.rvol or 0.0):.2f})",
         )
+
+        # 2b. Daily Swing Exhaustion Guard (Block entries after >= 70% of daily ADR is already used)
+        max_swing_ratio = float(getattr(settings, "max_daily_swing_used_pct", 0.70))
+        swing_metrics = self._compute_swing_metrics(sym, float(candle.close), profile, candle)
+        if daily_adr_rs > 0 and max_swing_ratio > 0 and (swing_metrics["today_range"] / daily_adr_rs) >= max_swing_ratio:
+            exhaust_msg = (
+                f"Exhausted daily swing: {swing_metrics['swing_used_pct']:.0f}% of "
+                f"₹{daily_adr_rs:.0f} daily breathing space already used"
+            )
+            logger.debug(f"[SWING EXHAUSTED] {sym} {exhaust_msg}")
+            await self._record_funnel_log(candle, profile, "STOCK", False, exhaust_msg)
+            return None
 
         # 3. Gate 3: Dual Confirmation with Parent Sector Index
         parent_index = profile.parent_index

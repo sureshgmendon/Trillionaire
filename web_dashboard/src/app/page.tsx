@@ -213,6 +213,7 @@ export default function CockpitPage() {
         isOpen={isEvaluationModalOpen}
         initialStage={evaluationStage}
         liveLogs={funnelLogs}
+        profiles={profiles}
         selectedSymbol={selectedSymbol}
         onSelectSymbol={setSelectedSymbol}
         onClose={() => setIsEvaluationModalOpen(false)}

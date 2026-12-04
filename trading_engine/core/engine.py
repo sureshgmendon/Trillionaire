@@ -982,6 +982,13 @@ class TrillionaireEngine:
             if sess_open is not None and hasattr(self.strategy_runner, "_session_opens"):
                 self.strategy_runner._session_opens[(sym, target_date)] = float(sess_open)
 
+            hl_pair = getattr(self.candle_aggregator, "_daily_high_low", {}).get((sym, target_date))
+            if hl_pair is not None:
+                if hasattr(self.strategy_runner, "_daily_high_low"):
+                    self.strategy_runner._daily_high_low[(sym, target_date)] = hl_pair
+                if hasattr(self.nifty50_scalper, "_daily_high_low"):
+                    self.nifty50_scalper._daily_high_low[(sym, target_date)] = hl_pair
+
             m5_hist = getattr(self.candle_aggregator, "candle_history", {}).get((sym, Timeframe.M5), [])
             if m5_hist:
                 last_m5 = m5_hist[-1]
@@ -1149,6 +1156,65 @@ class TrillionaireEngine:
             "reconnected": started,
             "subscribed_tokens": len(tokens),
             "engine_running": self.is_running,
+        }
+
+    def get_symbol_swing_metrics(self, sym: str) -> Dict[str, float]:
+        """Returns daily breathing space (adr_points), today_range (INR), and swing_used_pct (0..100+)."""
+        profile = self.strategy_runner.profiles.get(sym) if hasattr(self.strategy_runner, "profiles") else None
+        agg = getattr(self, "candle_aggregator", None)
+        runner = getattr(self, "strategy_runner", None)
+        scalper = getattr(self, "nifty50_scalper", None)
+        today_d = self.current_trade_date or datetime.now(IST_TZ).date()
+
+        # 1. Resolve live LTP / reference price
+        tick = (
+            getattr(self.broker, "latest_ticks", {}).get(sym)
+            or (getattr(runner, "_latest_ticks", {}).get(sym) if runner else None)
+            or (getattr(scalper, "_latest_ticks", {}).get(sym) if scalper else None)
+        )
+        ltp = float(tick.ltp) if tick is not None and getattr(tick, "ltp", 0.0) > 0 else 0.0
+        m5_cand = agg.get_latest_candle(sym, Timeframe.M5) if agg and hasattr(agg, "get_latest_candle") else None
+        st_m5 = agg.get_state(sym, Timeframe.M5) if agg and hasattr(agg, "get_state") else None
+        prev_close = float(st_m5.prev_close) if st_m5 and getattr(st_m5, "prev_close", None) else 0.0
+        ref_price = ltp or (float(m5_cand.close) if m5_cand else 0.0) or prev_close
+
+        # 2. Resolve 14-day ADR points (rupees)
+        adr_points = 0.0
+        if agg and hasattr(agg, "get_daily_adr_rupees"):
+            val = agg.get_daily_adr_rupees(sym)
+            if val and val > 0:
+                adr_points = float(val)
+        if adr_points <= 0.0 and runner is not None:
+            val = getattr(runner, "_daily_adr_rupees", {}).get(sym)
+            if val and val > 0:
+                adr_points = float(val)
+        if adr_points <= 0.0 and profile is not None and getattr(profile, "adr_pct", 0.0) > 0 and ref_price > 0:
+            adr_points = round(ref_price * (float(profile.adr_pct) / 100.0), 2)
+
+        # 3. Resolve today's intraday high/low & traveled range
+        highs: list[float] = []
+        lows: list[float] = []
+        if agg and hasattr(agg, "get_today_high_low"):
+            hl = agg.get_today_high_low(sym, today_d)
+            if hl:
+                highs.append(float(hl[0]))
+                lows.append(float(hl[1]))
+        for src_obj in (runner, scalper):
+            hl_map = getattr(src_obj, "_daily_high_low", None)
+            if isinstance(hl_map, dict) and (sym, today_d) in hl_map:
+                h_v, l_v = hl_map[(sym, today_d)]
+                highs.append(float(h_v))
+                lows.append(float(l_v))
+        if ltp > 0:
+            highs.append(ltp)
+            lows.append(ltp)
+
+        today_range = round(max(0.0, max(highs) - min(lows)), 2) if (highs and lows) else 0.0
+        swing_used_pct = round((today_range / adr_points) * 100.0, 1) if adr_points > 0 else 0.0
+        return {
+            "adr_points": round(adr_points, 2),
+            "today_range": today_range,
+            "swing_used_pct": swing_used_pct,
         }
 
     def get_status(self) -> Dict[str, Any]:

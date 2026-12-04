@@ -139,6 +139,7 @@ class TelemetryManager:
         orders_list: List[Dict[str, Any]] = list(self.orders_buffer)
         closed_trades_list: List[Dict[str, Any]] = []
         sentinel_tags_dict: Dict[str, Any] = {}
+        swing_metrics_dict: Dict[str, Any] = {}
 
         recent_funnel_logs: List[Dict[str, Any]] = []
 
@@ -172,6 +173,11 @@ class TelemetryManager:
                 sym: self.engine.sentinel.get_effective_risk_multiplier(sym).model_dump(mode="json")
                 for sym in self.engine.strategy_runner.profiles.keys()
             }
+            if hasattr(self.engine, "get_symbol_swing_metrics"):
+                swing_metrics_dict = {
+                    sym: self.engine.get_symbol_swing_metrics(sym)
+                    for sym in self.engine.strategy_runner.profiles.keys()
+                }
 
         return {
             "type": "SNAPSHOT",
@@ -182,6 +188,7 @@ class TelemetryManager:
                 "recent_orders": orders_list,
                 "closed_trades": closed_trades_list,
                 "sentinel_tags": sentinel_tags_dict,
+                "swing_metrics": swing_metrics_dict,
                 "latest_ticks": self.latest_ticks,
                 "latest_candles": self.latest_candles,
                 "recent_signals": list(self.signals_buffer),

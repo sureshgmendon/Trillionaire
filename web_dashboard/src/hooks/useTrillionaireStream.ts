@@ -260,10 +260,21 @@ export function useTrillionaireStream() {
         if (payload.recent_funnel_logs && payload.recent_funnel_logs.length > 0) {
           setFunnelLogs(payload.recent_funnel_logs.slice().reverse());
         }
-        if (payload.sentinel_tags) {
+        if (payload.sentinel_tags || payload.swing_metrics) {
           const sTags = payload.sentinel_tags;
+          const swMap = payload.swing_metrics;
           setProfiles((prev) =>
-            prev.map((p) => (sTags[p.tradingsymbol] ? { ...p, sentinel: sTags[p.tradingsymbol] } : p))
+            prev.map((p) => {
+              const sym = p.tradingsymbol;
+              const nextSentinel = sTags?.[sym];
+              const nextSwing = swMap?.[sym];
+              if (!nextSentinel && !nextSwing) return p;
+              return {
+                ...p,
+                ...(nextSentinel ? { sentinel: nextSentinel } : {}),
+                ...(nextSwing ? nextSwing : {}),
+              };
+            })
           );
         }
         break;

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { Filter, RefreshCw, Search, X } from "lucide-react";
-import { FunnelLog, FunnelStage } from "@/types/telemetry";
+import { FunnelLog, FunnelStage, StockProfile } from "@/types/telemetry";
 import { getApiBaseUrl } from "@/hooks/useTrillionaireStream";
 import { DownloadReportsControl } from "@/components/DownloadReportsControl";
 
@@ -10,6 +10,7 @@ interface TrillionaireEvaluationModalProps {
   isOpen: boolean;
   initialStage: FunnelStage;
   liveLogs: FunnelLog[];
+  profiles?: StockProfile[];
   selectedSymbol?: string;
   onSelectSymbol?: (symbol: string) => void;
   onClose: () => void;
@@ -72,10 +73,18 @@ export const TrillionaireEvaluationModal: React.FC<TrillionaireEvaluationModalPr
   isOpen,
   initialStage,
   liveLogs,
+  profiles = [],
   selectedSymbol,
   onSelectSymbol,
   onClose,
 }) => {
+  const profileBySymbol = useMemo(() => {
+    const map: Record<string, StockProfile> = {};
+    for (const p of profiles) {
+      map[p.tradingsymbol] = p;
+    }
+    return map;
+  }, [profiles]);
   const [stage, setStage] = useState<FunnelStage>(initialStage);
   const [searchQuery, setSearchQuery] = useState("");
   const [passedOnly, setPassedOnly] = useState(false);
@@ -273,12 +282,22 @@ export const TrillionaireEvaluationModal: React.FC<TrillionaireEvaluationModalPr
                   <th className="py-2 px-2 text-right">Close</th>
                   <th className="py-2 px-2 text-right">VWAP</th>
                   <th className="py-2 px-2 text-right">RVOL</th>
+                  <th className="py-2 px-2 text-right">Swing</th>
                   <th className="py-2 px-3">Diagnostic Reason</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-cockpit-border/35">
                 {visibleLogs.map((row) => {
                   const isSel = selectedSymbol === row.symbol;
+                  const prof = profileBySymbol[row.symbol];
+                  const adrPts = Number(row.adr_points ?? prof?.adr_points ?? 0);
+                  const usedPct = Number(row.swing_used_pct ?? prof?.swing_used_pct ?? 0);
+                  const swingColor =
+                    usedPct >= 70
+                      ? "text-rose-400 font-semibold"
+                      : usedPct >= 50
+                      ? "text-amber-400"
+                      : "text-emerald-400";
                   return (
                     <tr
                       key={row.id}
@@ -323,6 +342,13 @@ export const TrillionaireEvaluationModal: React.FC<TrillionaireEvaluationModalPr
                       </td>
                       <td className="py-1.5 px-2 text-right text-cyan-300 tabular-nums">
                         {Number(row.rvol || 0).toFixed(2)}x
+                      </td>
+                      <td className={`py-1.5 px-2 text-right whitespace-nowrap tabular-nums text-[11px] ${adrPts > 0 ? swingColor : "text-slate-500"}`}>
+                        {adrPts > 0
+                          ? usedPct >= 70
+                            ? `₹${Math.round(adrPts)} (${usedPct.toFixed(0)}%)`
+                            : `₹${Math.round(adrPts)} (${Math.max(0, 100 - Math.round(usedPct))}% left)`
+                          : "—"}
                       </td>
                       <td className="py-1.5 px-3 text-[11px]">
                         <span

@@ -160,6 +160,7 @@ class Nifty50Scalper:
         self._latest_candles: Dict[Tuple[str, Timeframe], Candle] = {}
         self._latest_ticks: Dict[str, Tick] = {}
         self._daily_adr_rupees: Dict[str, float] = {}
+        self._daily_high_low: Dict[Tuple[str, date], Tuple[float, float]] = {}
         self._cpr_levels: Dict[str, Tuple[float, float]] = {}
         self._m1_history: Dict[str, Deque[Candle]] = {}
         self._m5_history: Dict[str, Deque[Candle]] = {}
@@ -214,6 +215,9 @@ class Nifty50Scalper:
                 for c in m1_hist[-60:]:
                     buf1.append(c)
                     self._update_m1_ema20(sym, c)
+                    c_ist = c.timestamp_ist.astimezone(IST_TZ) if c.timestamp_ist.tzinfo else c.timestamp_ist.replace(tzinfo=IST_TZ)
+                    if c_ist.date() == target_date:
+                        self._update_daily_high_low(sym, target_date, float(c.high), float(c.low))
                 self._latest_candles[(sym, Timeframe.M1)] = m1_hist[-1]
                 last_m1_ts = m1_hist[-1].timestamp_ist
                 last_m1_ist = last_m1_ts.astimezone(IST_TZ) if last_m1_ts.tzinfo else last_m1_ts.replace(tzinfo=IST_TZ)
@@ -255,6 +259,10 @@ class Nifty50Scalper:
             agg_adr = candle_aggregator.get_daily_adr_rupees(sym) if hasattr(candle_aggregator, "get_daily_adr_rupees") else None
             if agg_adr and agg_adr > 0:
                 self.seed_daily_adr(sym, float(agg_adr))
+
+            agg_hl = candle_aggregator.get_today_high_low(sym, target_date) if hasattr(candle_aggregator, "get_today_high_low") else None
+            if agg_hl is not None:
+                self._update_daily_high_low(sym, target_date, float(agg_hl[0]), float(agg_hl[1]))
 
             agg_cpr = candle_aggregator.get_daily_cpr(sym) if hasattr(candle_aggregator, "get_daily_cpr") else None
             if isinstance(agg_cpr, dict) and agg_cpr.get("bc") is not None and agg_cpr.get("tc") is not None:
@@ -354,9 +362,43 @@ class Nifty50Scalper:
             return round(float(candle.atr_14) * 10.0, 2)
         return 0.0
 
+    def _update_daily_high_low(self, sym: str, trade_date: date, high: float, low: float) -> None:
+        if high <= 0 or low <= 0:
+            return
+        key = (sym, trade_date)
+        prev = self._daily_high_low.get(key)
+        if prev is None:
+            self._daily_high_low[key] = (float(high), float(low))
+        else:
+            self._daily_high_low[key] = (max(prev[0], float(high)), min(prev[1], float(low)))
+
+    def _compute_swing_metrics(self, sym: str, candle: Candle, price: Optional[float] = None) -> Dict[str, float]:
+        bar_dt = (
+            candle.timestamp_ist.astimezone(IST_TZ)
+            if candle.timestamp_ist.tzinfo
+            else candle.timestamp_ist.replace(tzinfo=IST_TZ)
+        )
+        hl = self._daily_high_low.get((sym, bar_dt.date()))
+        if hl is not None:
+            today_range = max(0.0, float(hl[0]) - float(hl[1]))
+        else:
+            today_range = max(0.0, float(candle.high) - float(candle.low))
+        ref_price = float(price) if price is not None and price > 0 else float(candle.close)
+        adr_points = self._resolve_daily_adr_rupees(sym, ref_price, candle)
+        swing_used_pct = round((today_range / adr_points) * 100.0, 2) if adr_points > 0 else 0.0
+        return {
+            "adr_points": round(adr_points, 2),
+            "today_range": round(today_range, 2),
+            "swing_used_pct": swing_used_pct,
+        }
+
     async def on_tick(self, event: TickEvent) -> None:
-        """Caches latest LTP per symbol."""
-        self._latest_ticks[event.tick.tradingsymbol] = event.tick
+        """Caches latest LTP per symbol and updates intraday High/Low range."""
+        tick = event.tick
+        self._latest_ticks[tick.tradingsymbol] = tick
+        if tick.ltp > 0:
+            t_ist = tick.timestamp_ist.astimezone(IST_TZ) if tick.timestamp_ist.tzinfo else tick.timestamp_ist.replace(tzinfo=IST_TZ)
+            self._update_daily_high_low(tick.tradingsymbol, t_ist.date(), float(tick.ltp), float(tick.ltp))
 
     async def on_candle_close(self, event: CandleCloseEvent) -> None:
         """Caches multi-timeframe bars and evaluates pure MTF MACD entries without 15m early exits."""
@@ -367,6 +409,8 @@ class Nifty50Scalper:
 
         # Never generate scalp trades on benchmark or sector indices directly
         is_index_symbol = sym == NIFTY_INDEX_SYMBOL or sym.startswith("NIFTY ")
+        if not is_index_symbol:
+            self._update_daily_high_low(sym, bar_ts.date(), float(candle.high), float(candle.low))
 
         # Deduplicate duplicate events at exact (symbol, timeframe, timestamp)
         eval_key = (sym, candle.timeframe, bar_ts)
@@ -483,6 +527,25 @@ class Nifty50Scalper:
             if (sym, bar_ts) not in self._logged_stock_keys:
                 self._remember_stock_log_key(sym, bar_ts)
                 await self._emit_funnel_log(candle, "STOCK", False, chop_msg)
+            return
+
+        max_swing_ratio = float(getattr(settings, "max_daily_swing_used_pct", 0.70))
+        swing_metrics = self._compute_swing_metrics(sym, candle, price=ltp)
+        if daily_adr_rs > 0 and max_swing_ratio > 0 and (swing_metrics["today_range"] / daily_adr_rs) >= max_swing_ratio:
+            exhaust_msg = (
+                f"Exhausted daily swing: {swing_metrics['swing_used_pct']:.0f}% of "
+                f"₹{daily_adr_rs:.0f} daily breathing space already used"
+            )
+            if count_funnel:
+                await self._emit_funnel_log(
+                    candle,
+                    "EVAL",
+                    True,
+                    f"M1 MTF MACD evaluated (Swing={swing_metrics['swing_used_pct']:.0f}% of ₹{daily_adr_rs:.0f})",
+                )
+            if (sym, bar_ts) not in self._logged_stock_keys:
+                self._remember_stock_log_key(sym, bar_ts)
+                await self._emit_funnel_log(candle, "STOCK", False, exhaust_msg)
             return
 
         side, stock_reason = self._evaluate_scalp_side_with_reason(sym, candle, bar_ts)
@@ -759,6 +822,7 @@ class Nifty50Scalper:
             if prof is not None and getattr(prof, "parent_index", None):
                 parent_idx = prof.parent_index
 
+        swing_metrics = self._compute_swing_metrics(candle.tradingsymbol, candle)
         entry: Dict[str, Any] = {
             "id": str(uuid.uuid4()),
             "date_ist": bar_ist.date().isoformat(),
@@ -773,6 +837,9 @@ class Nifty50Scalper:
             "vwap": round(float(candle.vwap), 2) if candle.vwap is not None else None,
             "ema200": round(float(candle.ema_200), 2) if candle.ema_200 is not None else None,
             "rvol": round(float(candle.rvol), 2) if candle.rvol is not None else 0.0,
+            "adr_points": swing_metrics["adr_points"],
+            "today_range": swing_metrics["today_range"],
+            "swing_used_pct": swing_metrics["swing_used_pct"],
             "reason": reason,
         }
         if self.strategy_runner is not None and hasattr(self.strategy_runner, "funnel_logs"):

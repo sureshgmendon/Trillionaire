@@ -98,6 +98,10 @@ class Settings(BaseSettings):
         default=10.0,
         description="Minimum 14-day Average Daily Range / swing (INR) required per stock",
     )
+    max_daily_swing_used_pct: float = Field(
+        default=0.70,
+        description="Maximum fraction (0.70 = 70%) of daily ADR breathing space allowed to be consumed before blocking new entries",
+    )
     max_single_trade_notional: float = Field(
         default=250000.0,
         description="Maximum single-trade notional exposure cap (INR) on TIER_0_PAPER",

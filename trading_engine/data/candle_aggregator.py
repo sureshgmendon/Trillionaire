@@ -105,9 +105,10 @@ class CandleAggregator:
         self._daily_adr_rupees: Dict[str, float] = {}
         # (symbol, interval_min) -> chronological closing prices for 1m, 5m, 15m, 30m, 1H, 2H, 4H
         self._resampled_closes: Dict[Tuple[str, int], List[float]] = {}
-        # (symbol, date) -> session open price & first-3 M1 bar polarities
+        # (symbol, date) -> session open price & first-3 M1 bar polarities & intraday high/low
         self._session_opens: Dict[Tuple[str, date], float] = {}
         self._opening_bar_dirs: Dict[Tuple[str, date], List[int]] = {}
+        self._daily_high_low: Dict[Tuple[str, date], Tuple[float, float]] = {}
         # symbol -> time-of-day RVOL baselines
         self._daily_rvol_baselines: Dict[str, Dict[Any, float]] = {}
 
@@ -596,6 +597,9 @@ class CandleAggregator:
         if session_bars:
             session_open = round(float(session_bars[0]["open"]), 2)
             self._session_opens[(sym, session_date)] = session_open
+            sess_hi = round(max(float(b["high"]) for b in session_bars), 2)
+            sess_lo = round(min(float(b["low"]) for b in session_bars), 2)
+            self._daily_high_low[(sym, session_date)] = (sess_hi, sess_lo)
 
             or_window_bars = [
                 b for b in session_bars if time(9, 15) <= b["timestamp"].time() < time(9, 30)
@@ -998,6 +1002,14 @@ class CandleAggregator:
         else:
             dt_ist = dt_ist.astimezone(IST_TZ)
 
+        if dt_ist.time() >= time(9, 15) and tick.ltp > 0:
+            hl_key = (symbol, dt_ist.date())
+            prev_hl = self._daily_high_low.get(hl_key)
+            if prev_hl is None:
+                self._daily_high_low[hl_key] = (float(tick.ltp), float(tick.ltp))
+            else:
+                self._daily_high_low[hl_key] = (max(prev_hl[0], float(tick.ltp)), min(prev_hl[1], float(tick.ltp)))
+
         # Calculate incremental tick volume
         last_cum_vol = self._last_tick_volumes.get(symbol)
         if last_cum_vol is not None and tick.volume >= last_cum_vol:
@@ -1244,6 +1256,11 @@ class CandleAggregator:
     def get_daily_adr_rupees(self, symbol: str) -> Optional[float]:
         """Returns cached 14-day Average Daily Range (INR) for an instrument if warmed up."""
         return self._daily_adr_rupees.get(symbol)
+
+    def get_today_high_low(self, symbol: str, trade_date: Optional[date] = None) -> Optional[Tuple[float, float]]:
+        """Returns reconstructed (today_high, today_low) for `symbol` on `trade_date` (or latest hydrated session)."""
+        target_d = trade_date or datetime.now(IST_TZ).date()
+        return self._daily_high_low.get((symbol, target_d))
 
     def get_daily_cpr(
         self,

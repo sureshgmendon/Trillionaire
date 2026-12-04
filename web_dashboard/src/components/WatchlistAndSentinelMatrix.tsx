@@ -182,6 +182,37 @@ export const WatchlistAndSentinelMatrix: React.FC<WatchlistAndSentinelMatrixProp
     );
   };
 
+  const renderSwingTag = (p: StockProfile, ltp: number) => {
+    const adrPts =
+      p.adr_points && p.adr_points > 0
+        ? p.adr_points
+        : ltp > 0 && p.adr_pct > 0
+        ? (ltp * p.adr_pct) / 100
+        : 0;
+    if (adrPts <= 0) return null;
+    const usedPct = Number(p.swing_used_pct ?? 0);
+    const leftPct = Math.max(0, Math.round(100 - usedPct));
+    const isExhausted = usedPct >= 70;
+    const isCaution = !isExhausted && usedPct >= 50;
+    const colorClass = isExhausted
+      ? "text-rose-400/90 font-semibold"
+      : isCaution
+      ? "text-amber-400"
+      : "text-emerald-400";
+    return (
+      <div
+        className={`text-[10px] font-mono tabular-nums truncate ${colorClass}`}
+        title={`Daily ADR: ₹${adrPts.toFixed(2)} | Today's Range: ₹${Number(
+          p.today_range ?? 0
+        ).toFixed(2)} (${usedPct.toFixed(1)}% used)`}
+      >
+        {isExhausted
+          ? `₹${Math.round(adrPts)} swing • Exhausted`
+          : `₹${Math.round(adrPts)} swing • ${leftPct}% left`}
+      </div>
+    );
+  };
+
   return (
     <>
       <div className="h-full flex flex-col bg-cockpit-card rounded-xl border border-cockpit-border overflow-hidden select-none">
@@ -254,6 +285,7 @@ export const WatchlistAndSentinelMatrix: React.FC<WatchlistAndSentinelMatrixProp
                     <td className="py-2 px-3">
                       <div className="font-bold text-xs">{p.tradingsymbol}</div>
                       <div className="text-[10px] text-cockpit-muted">{p.parent_index}</div>
+                      {renderSwingTag(p, ltp)}
                     </td>
 
                     {/* Cluster Regime */}
@@ -399,6 +431,7 @@ export const WatchlistAndSentinelMatrix: React.FC<WatchlistAndSentinelMatrixProp
                       <div className="min-w-0">
                         <div className="font-bold text-xs text-white truncate">{p.tradingsymbol}</div>
                         <div className="text-[10px] text-slate-400 truncate">{p.parent_index}</div>
+                        {renderSwingTag(p, rowLtp)}
                       </div>
                       <div className="flex items-center space-x-2 shrink-0">
                         <div className="text-right">
@@ -438,12 +471,22 @@ export const WatchlistAndSentinelMatrix: React.FC<WatchlistAndSentinelMatrixProp
                       {details?.cluster_regime || activeProfile?.cluster_regime || "—"}
                     </span>
                   </div>
-                  <div className="text-xs text-slate-400 mt-1 flex items-center space-x-3">
+                  <div className="text-xs text-slate-400 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
                     <span>OOS PF: {(details?.oos_profit_factor ?? activeProfile?.oos_profit_factor ?? 0).toFixed(2)}</span>
                     <span>•</span>
                     <span>Beta: {(details?.beta_5y ?? activeProfile?.beta_5y ?? 0).toFixed(2)}</span>
                     <span>•</span>
                     <span>ADR: {(details?.adr_pct ?? activeProfile?.adr_pct ?? 0).toFixed(2)}%</span>
+                    {activeProfile && (activeProfile.adr_points ?? 0) > 0 && (
+                      <>
+                        <span>•</span>
+                        <span>
+                          Swing Used: {Number(activeProfile.today_range ?? 0).toFixed(1)} / ₹
+                          {Number(activeProfile.adr_points ?? 0).toFixed(1)} (
+                          {Number(activeProfile.swing_used_pct ?? 0).toFixed(0)}%)
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
 

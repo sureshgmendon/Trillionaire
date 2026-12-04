@@ -68,6 +68,9 @@ export interface StockProfile {
   cluster_regime: ClusterRegime;
   beta_5y: number;
   adr_pct: number;
+  adr_points?: number;
+  today_range?: number;
+  swing_used_pct?: number;
   atr_multiplier_sl: number;
   atr_multiplier_tp: number;
   min_rvol_threshold: number;
@@ -206,6 +209,9 @@ export interface FunnelLog {
   vwap: number | null;
   ema200: number | null;
   rvol: number;
+  adr_points?: number;
+  today_range?: number;
+  swing_used_pct?: number;
   reason: string;
 }
 
@@ -344,11 +350,18 @@ export interface UpdateSettingsPayload {
   entry_start_time_ist?: string;
 }
 
+export interface SwingMetrics {
+  adr_points: number;
+  today_range: number;
+  swing_used_pct: number;
+}
+
 export interface SnapshotPayload {
   status: Partial<EngineStatus>;
   open_positions?: Position[];
   closed_trades?: ClosedTrade[];
   sentinel_tags?: Record<string, SentinelTag>;
+  swing_metrics?: Record<string, SwingMetrics>;
   latest_ticks: Record<string, Tick>;
   latest_candles: Record<string, Candle>;
   recent_signals: Signal[];

@@ -300,6 +300,7 @@ async def test_lunch_volume_filter_and_strategy_toggles(monkeypatch):
     assert settings.enforce_top20_watchlist is False
     assert settings.min_trade_price == 1000.0
     assert settings.max_trade_price == 7000.0
+    assert settings.max_daily_swing_used_pct == 0.70
     monkeypatch.setattr(settings, "entry_start_time_ist", "09:25")
 
     profile = StockProfile(

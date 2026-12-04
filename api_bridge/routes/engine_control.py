@@ -348,20 +348,25 @@ async def override_sentinel_symbol(
 
 @router.get("/profiles")
 async def get_active_profiles(engine: TrillionaireEngine = Depends(get_engine)) -> List[Dict[str, Any]]:
-    """Returns statistical stock microstructure profiles."""
-    return [
-        profile.model_dump(mode="json")
-        for profile in engine.strategy_runner.profiles.values()
-    ]
+    """Returns statistical stock microstructure profiles with daily breathing space & swing usage metrics."""
+    results = []
+    for sym, profile in engine.strategy_runner.profiles.items():
+        merged = profile.model_dump(mode="json")
+        if hasattr(engine, "get_symbol_swing_metrics"):
+            merged.update(engine.get_symbol_swing_metrics(sym))
+        results.append(merged)
+    return results
 
 
 @router.get("/sentinel")
 async def get_sentinel_risk_tags(engine: TrillionaireEngine = Depends(get_engine)) -> List[Dict[str, Any]]:
-    """Returns active stock profiles merged with today's Sentinel news & macro risk tags."""
+    """Returns active stock profiles merged with Sentinel news/macro risk tags and daily swing usage."""
     results = []
     for sym, profile in engine.strategy_runner.profiles.items():
         tag = engine.sentinel.get_effective_risk_multiplier(sym)
         merged = profile.model_dump(mode="json")
+        if hasattr(engine, "get_symbol_swing_metrics"):
+            merged.update(engine.get_symbol_swing_metrics(sym))
         merged["sentinel"] = tag.model_dump(mode="json")
         results.append(merged)
     return results
