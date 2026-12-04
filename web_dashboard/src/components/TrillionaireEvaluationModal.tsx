@@ -164,8 +164,8 @@ export const TrillionaireEvaluationModal: React.FC<TrillionaireEvaluationModalPr
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 select-none">
-      <div className="bg-cockpit-card border border-cockpit-borderBright rounded-xl w-full max-w-6xl h-[88vh] flex flex-col shadow-2xl overflow-hidden">
+    <div className="fixed inset-x-0 bottom-0 top-[var(--top-bar-height,62px)] z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 select-none">
+      <div className="bg-cockpit-card border border-cockpit-borderBright rounded-xl w-full max-w-6xl h-full max-h-full flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="h-14 px-5 border-b border-cockpit-border bg-cockpit-surface/80 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center space-x-2.5 min-w-0">

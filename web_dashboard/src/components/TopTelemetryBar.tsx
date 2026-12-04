@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -67,6 +67,32 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   const [showConfirmFlatten, setShowConfirmFlatten] = useState(false);
   const [isFlattening, setIsFlattening] = useState(false);
   const [flattenToast, setFlattenToast] = useState<string | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+
+  // Measure sticky TopTelemetryBar height dynamically so expanded overlays dock cleanly below it
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+
+    const updateHeight = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) {
+        document.documentElement.style.setProperty("--top-bar-height", `${h}px`);
+      }
+    };
+
+    updateHeight();
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(updateHeight);
+      observer.observe(el);
+    }
+    window.addEventListener("resize", updateHeight);
+    return () => {
+      if (observer) observer.disconnect();
+      window.removeEventListener("resize", updateHeight);
+    };
+  }, []);
 
   // Live IST Clock & Session Cutoff Detection
   useEffect(() => {
@@ -141,7 +167,10 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
 
   return (
     <>
-      <header className="shrink-0 py-2 min-h-[58px] leading-normal overflow-visible bg-cockpit-card border-b border-cockpit-border px-4 flex flex-wrap items-center justify-between gap-2 select-none">
+      <header
+        ref={headerRef}
+        className="sticky top-0 z-[60] shrink-0 py-2 min-h-[58px] leading-normal overflow-visible bg-cockpit-card border-b border-cockpit-border px-4 flex flex-wrap items-center justify-between gap-2 select-none"
+      >
         {/* Brand & Connection State */}
         <div className="flex items-center space-x-3">
           <div className="flex items-center space-x-2">
@@ -494,7 +523,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
 
       {/* Toast Notification */}
       {flattenToast && (
-        <div className="fixed top-20 right-4 z-50 px-4 py-2.5 rounded-lg bg-cockpit-surface border border-cockpit-borderBright text-xs font-mono text-cockpit-text shadow-xl flex items-center space-x-2 animate-bounce">
+        <div className="fixed top-20 right-4 z-[70] px-4 py-2.5 rounded-lg bg-cockpit-surface border border-cockpit-borderBright text-xs font-mono text-cockpit-text shadow-xl flex items-center space-x-2 animate-bounce">
           <Activity className="h-4 w-4 text-cockpit-blue" />
           <span>{flattenToast}</span>
         </div>
@@ -502,7 +531,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
 
       {/* Emergency Flatten Confirmation Modal */}
       {showConfirmFlatten && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-cockpit-card border border-cockpit-red/60 rounded-xl max-w-md w-full p-6 shadow-2xl shadow-cockpit-red/20 space-y-4">
             <div className="flex items-center space-x-3 text-cockpit-red">
               <div className="h-10 w-10 rounded-full bg-cockpit-red/20 flex items-center justify-center">

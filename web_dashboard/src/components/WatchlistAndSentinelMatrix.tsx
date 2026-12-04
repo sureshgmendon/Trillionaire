@@ -332,7 +332,7 @@ export const WatchlistAndSentinelMatrix: React.FC<WatchlistAndSentinelMatrixProp
       {/* Expanded Full-Screen Split Modal */}
       {isExpanded && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950 flex flex-col p-4 font-mono text-cockpit-text"
+          className="fixed inset-x-0 bottom-0 top-[var(--top-bar-height,62px)] z-50 bg-slate-950 flex flex-col p-4 font-mono text-cockpit-text"
           role="dialog"
           aria-modal="true"
           aria-label="Expanded Stock Watchlist & Details"
