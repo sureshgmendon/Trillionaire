@@ -930,48 +930,47 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
       {activeTab === "REPORT" && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           <div className="flex-1 min-h-0 overflow-auto">
-            {filteredReportItems.length === 0 ? (
-              <div className="h-full min-h-[120px] flex items-center justify-center text-cockpit-muted text-xs font-mono">
-                <span>
-                  {reportSearch
-                    ? "No positions matching query."
-                    : "No live or closed positions recorded today."}
-                </span>
-              </div>
-            ) : (
-              <table className="w-full text-left text-xs font-mono">
-                <thead className="sticky top-0 z-10 bg-slate-950/95 backdrop-blur border-b border-cockpit-border text-[10px] text-cockpit-muted uppercase">
+            <table className="w-full text-left text-xs font-mono">
+              <thead className="sticky top-0 z-10 bg-slate-950/95 backdrop-blur border-b border-cockpit-border text-[10px] text-cockpit-muted uppercase">
+                <tr>
+                  <th className="py-2 px-2">Product</th>
+                  <th className="py-2 px-2">Instruments</th>
+                  <th className="py-2 px-1.5 text-right">Qty</th>
+                  <th className="py-2 px-1.5 text-right">LTP</th>
+                  <th className="py-2 px-1.5 text-right">Entry</th>
+                  <th className="py-2 px-1.5 text-right">Target</th>
+                  <th className="py-2 px-1.5 text-right">PTP</th>
+                  <th className="py-2 px-1.5 text-right">SL</th>
+                  <th className="py-2 px-1.5 text-right">SLEP</th>
+                  <th className="py-2 px-2 text-center min-w-[140px]">PL BAR</th>
+                  <th className="py-2 px-2 text-right">PL</th>
+                  <th className="py-2 px-2 text-right">CHG</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-cockpit-border/40 align-top">
+                {filteredReportItems.length === 0 ? (
                   <tr>
-                    <th className="py-2 px-2">Product</th>
-                    <th className="py-2 px-2">Instruments</th>
-                    <th className="py-2 px-1.5 text-right">Qty</th>
-                    <th className="py-2 px-1.5 text-right">LTP</th>
-                    <th className="py-2 px-1.5 text-right">Entry</th>
-                    <th className="py-2 px-1.5 text-right">Target</th>
-                    <th className="py-2 px-1.5 text-right">PTP</th>
-                    <th className="py-2 px-1.5 text-right">SL</th>
-                    <th className="py-2 px-1.5 text-right">SLEP</th>
-                    <th className="py-2 px-2 text-center min-w-[140px]">PL BAR</th>
-                    <th className="py-2 px-2 text-right">PL</th>
-                    <th className="py-2 px-2 text-right">CHG</th>
+                    <td colSpan={12} className="py-12 px-4 text-center text-cockpit-muted text-xs font-mono">
+                      {reportSearch
+                        ? "No positions matching query."
+                        : "No live or closed positions recorded today."}
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-cockpit-border/40">
-                  {(() => {
+                ) : (
+                  (() => {
                     const renderReportRow = (item: ReportRow) => {
                       const isProfit = item.pnl >= 0;
                       const isLong = item.qty > 0;
                       const isShort = item.qty < 0;
-                      const isSellSide = item.side === "SELL" || isShort;
                       const isExiting = !!exitingSymbols[item.instrument];
 
                       const ptpVal =
-                        item.isOpen && item.targetPrice !== undefined && item.targetPrice > 0
-                          ? Math.max(0, isSellSide ? item.ltp - item.targetPrice : item.targetPrice - item.ltp)
+                        item.targetPrice !== undefined && item.targetPrice > 0 && item.avg > 0
+                          ? Math.abs(item.targetPrice - item.avg)
                           : null;
                       const slepVal =
-                        item.isOpen && item.slPrice !== undefined && item.slPrice > 0
-                          ? Math.max(0, isSellSide ? item.slPrice - item.ltp : item.ltp - item.slPrice)
+                        item.slPrice !== undefined && item.slPrice > 0 && item.avg > 0
+                          ? Math.abs(item.avg - item.slPrice)
                           : null;
 
                       // Progress toward Target when in profit (green), or toward SL when in loss (red)
@@ -1057,7 +1056,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                           >
                             {!item.isOpen && item.qty > 0 ? `+${item.qty}` : item.qty}
                           </td>
-                          {/* LTP (uses muted slate style) */}
+                          {/* LTP (subtle slate style) */}
                           <td className="py-1.5 px-1.5 text-right text-slate-300 font-mono tabular-nums">
                             ₹{item.ltp.toFixed(2)}
                           </td>
@@ -1071,17 +1070,17 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                               ? `₹${item.targetPrice.toFixed(2)}`
                               : "—"}
                           </td>
-                          {/* PTP (Profit Target Points away from LTP; shaded Target tint) */}
+                          {/* PTP (Static Profit Target Points from Entry; shaded cyan) */}
                           <td className="py-1.5 px-1.5 text-right text-cyan-400/65 font-mono tabular-nums">
                             {ptpVal !== null ? `₹${ptpVal.toFixed(2)}` : "—"}
                           </td>
-                          {/* SL (brighter high-contrast SL color) */}
+                          {/* SL (brighter high-contrast rose) */}
                           <td className="py-1.5 px-1.5 text-right text-rose-400 font-semibold font-mono tabular-nums">
                             {item.slPrice !== undefined && item.slPrice > 0
                               ? `₹${item.slPrice.toFixed(2)}`
                               : "—"}
                           </td>
-                          {/* SLEP (Stop-Loss Exit Points away from LTP; subtle SL tint) */}
+                          {/* SLEP (Static Stop-Loss Exit Points from Entry; shaded rose) */}
                           <td className="py-1.5 px-1.5 text-right text-rose-400/65 font-mono tabular-nums">
                             {slepVal !== null ? `₹${slepVal.toFixed(2)}` : "—"}
                           </td>
@@ -1115,7 +1114,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                           </td>
                           {/* PL */}
                           <td
-                            className={`py-1.5 px-2 text-right font-bold tabular-nums ${
+                            className={`py-1.5 px-2 text-right font-bold font-mono tabular-nums ${
                               isProfit ? "text-emerald-400" : "text-rose-400"
                             }`}
                           >
@@ -1173,50 +1172,51 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                         {closedReportItems.map(renderReportRow)}
                       </>
                     );
-                  })()}
-                </tbody>
-              </table>
-            )}
-          </div>
+                  })()
+                )}
+              </tbody>
 
-          {/* Sticky Bottom Footer: Always-Visible TOTAL Summary Bar & Download Reports (.xlsx) */}
-          <div className="shrink-0 sticky bottom-0 z-20 bg-slate-950/95 backdrop-blur border-t border-slate-700 px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 shadow-[0_-4px_14px_rgba(0,0,0,0.5)]">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2.5 py-1 rounded bg-cockpit-card border border-cockpit-border text-[10px] font-mono font-medium text-cockpit-muted">
-                <span>
-                  Realized:{" "}
-                  <span
-                    className={`tabular-nums font-semibold ${
-                      totalReportRealized >= 0 ? "text-emerald-400" : "text-rose-400"
-                    }`}
-                  >
-                    {totalReportRealized >= 0 ? "+" : "-"}₹
-                    {Math.abs(totalReportRealized).toLocaleString("en-IN", {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
-                  </span>
-                </span>
-                <span className="opacity-40">|</span>
-                <span>
-                  Unrealized:{" "}
-                  <span
-                    className={`tabular-nums font-semibold ${
-                      totalReportUnrealized >= 0 ? "text-emerald-400" : "text-rose-400"
-                    }`}
-                  >
-                    {totalReportUnrealized >= 0 ? "+" : "-"}₹
-                    {Math.abs(totalReportUnrealized).toLocaleString("en-IN", {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
-                  </span>
-                </span>
-                <span className="opacity-40">|</span>
-                <span>
-                  Net MTM:{" "}
-                  <span
-                    className={`tabular-nums font-semibold ${
+              {/* Clean Single-Line Sticky Footer Aligned Under the PL Column */}
+              <tfoot className="sticky bottom-0 z-20 bg-slate-950/95 backdrop-blur border-t border-slate-700 shadow-[0_-4px_14px_rgba(0,0,0,0.5)]">
+                <tr className="whitespace-nowrap">
+                  <td colSpan={9} className="py-2 px-2">
+                    <div className="inline-flex items-center gap-x-2 px-2 py-0.5 rounded bg-cockpit-card border border-cockpit-border text-[10px] font-mono font-medium text-cockpit-muted">
+                      <span>
+                        Realized:{" "}
+                        <span
+                          className={`tabular-nums font-semibold ${
+                            totalReportRealized >= 0 ? "text-emerald-400" : "text-rose-400"
+                          }`}
+                        >
+                          {totalReportRealized >= 0 ? "+" : "-"}₹
+                          {Math.abs(totalReportRealized).toLocaleString("en-IN", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </span>
+                      </span>
+                      <span className="opacity-40">|</span>
+                      <span>
+                        Unrealized:{" "}
+                        <span
+                          className={`tabular-nums font-semibold ${
+                            totalReportUnrealized >= 0 ? "text-emerald-400" : "text-rose-400"
+                          }`}
+                        >
+                          {totalReportUnrealized >= 0 ? "+" : "-"}₹
+                          {Math.abs(totalReportUnrealized).toLocaleString("en-IN", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </span>
+                      </span>
+                    </div>
+                  </td>
+                  <td className="py-2 px-2 text-right text-white uppercase text-[11px] font-bold tracking-wider">
+                    TOTAL
+                  </td>
+                  <td
+                    className={`py-2 px-2 text-right text-sm font-mono tabular-nums font-bold ${
                       totalReportPnl >= 0 ? "text-emerald-400" : "text-rose-400"
                     }`}
                   >
@@ -1225,32 +1225,11 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                       minimumFractionDigits: 2,
                       maximumFractionDigits: 2,
                     })}
-                  </span>
-                </span>
-              </div>
-
-              <div className="flex items-center space-x-2 px-2.5 py-1 rounded bg-slate-900 border border-slate-700">
-                <span className="text-white uppercase text-[11px] font-bold tracking-wider">TOTAL</span>
-                <span
-                  className={`text-sm font-mono tabular-nums font-bold ${
-                    totalReportPnl >= 0 ? "text-emerald-400" : "text-rose-400"
-                  }`}
-                >
-                  {totalReportPnl >= 0 ? "+" : "-"}₹
-                  {Math.abs(totalReportPnl).toLocaleString("en-IN", {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center flex-wrap gap-2">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-cockpit-muted font-bold hidden sm:inline">
-                Download Reports (.xlsx)
-              </span>
-              <DownloadReportsControl compact />
-            </div>
+                  </td>
+                  <td className="py-2 px-2 text-right" />
+                </tr>
+              </tfoot>
+            </table>
           </div>
         </div>
       )}
