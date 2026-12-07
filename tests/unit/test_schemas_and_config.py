@@ -315,10 +315,10 @@ def test_capital_tiers_loading():
     tier0 = tiers["TIER_0_PAPER"]
     assert tier0["allocated_capital"] == 500000.0
     assert tier0["max_daily_loss_pct"] == 1.5
-    assert tier0["risk_per_trade_pct"] == 0.5
-    assert tier0["profit_lock_trigger_pct"] == 1.2
-    assert tier0["profit_lock_floor_pct"] == 0.6
-    assert tier0["max_open_positions"] == 10
+    assert tier0["risk_per_trade_pct"] == 0.35
+    assert tier0["profit_lock_trigger_pct"] == 1.0
+    assert tier0["profit_lock_floor_pct"] == 0.9
+    assert tier0["max_open_positions"] == 3
     assert tier0["max_mis_leverage"] == 4.5
     assert tier0["is_live"] is False
 

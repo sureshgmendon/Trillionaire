@@ -296,7 +296,24 @@ class TrillionaireEngine:
                 sym, signal.generated_at_ist
             ):
                 logger.warning(
-                    f"[ENGINE COOLDOWN LOCK] Signal {signal.signal_id} on {sym} dropped: 15m post-loss cooldown active"
+                    f"[ENGINE COOLDOWN LOCK] Signal {signal.signal_id} on {sym} dropped: 30m post-trade cooldown active"
+                )
+                return
+            if hasattr(self.order_manager, "has_opposite_session_trade") and self.order_manager.has_opposite_session_trade(
+                sym, signal.side, signal.generated_at_ist
+            ):
+                logger.warning(
+                    f"[ENGINE FLIP-FLOP LOCK] Signal {signal.signal_id} on {sym} dropped: opposite side already traded today"
+                )
+                return
+            max_daily = int(getattr(self.risk_gatekeeper, "max_daily_trades", getattr(settings, "max_daily_trades", 6)))
+            if (
+                max_daily > 0
+                and hasattr(self.order_manager, "count_daily_entries")
+                and self.order_manager.count_daily_entries((signal.generated_at_ist or datetime.now(IST_TZ)).date()) >= max_daily
+            ):
+                logger.warning(
+                    f"[ENGINE DAILY CAP] Signal {signal.signal_id} on {sym} dropped: max_daily_trades ({max_daily}) reached"
                 )
                 return
 
@@ -657,6 +674,12 @@ class TrillionaireEngine:
                     if hasattr(self.risk_gatekeeper, "set_trade_stats"):
                         wins = sum(1 for t in self.order_manager.closed_trades if t.realized_pnl > 0)
                         self.risk_gatekeeper.set_trade_stats(wins, len(self.order_manager.closed_trades))
+                    for ct in self.order_manager.closed_trades:
+                        ct_dt = ct.exit_time.astimezone(IST_TZ) if ct.exit_time.tzinfo else ct.exit_time.replace(tzinfo=IST_TZ)
+                        if hasattr(self.order_manager, "_session_traded_sides"):
+                            self.order_manager._session_traded_sides[(ct.symbol, ct_dt.date())] = ct.side
+                        if hasattr(self.nifty50_scalper, "record_closed_trade"):
+                            self.nifty50_scalper.record_closed_trade(ct)
                 elif disk_state.get("realized_pnl") and self.risk_gatekeeper.realized_pnl == 0.0:
                     pnl_rehydrated = float(disk_state["realized_pnl"])
                     self.risk_gatekeeper.realized_pnl = pnl_rehydrated

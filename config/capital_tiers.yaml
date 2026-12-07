@@ -10,11 +10,11 @@ tiers:
     is_live: false
     allocated_capital: 500000.0        # Rs. 5,00,000 Virtual
     max_daily_loss_pct: 1.5           # 1.5% portfolio circuit breaker (Rs. 7,500)
-    risk_per_trade_pct: 0.5           # 0.5% max capital risk per trade (Rs. 2,500)
-    profit_lock_trigger_pct: 1.2      # At +1.2% daily profit, lock in floor
-    profit_lock_floor_pct: 0.6        # Floor guaranteed at +0.6% daily profit
-    max_open_positions: 10            # Max concurrent main strategy positions
-    max_mis_leverage: 4.5             # Up to 4.5x intraday MIS gross leverage across 15 slots
+    risk_per_trade_pct: 0.35          # 0.35% max capital risk per trade (0.0035 = Rs. 1,750)
+    profit_lock_trigger_pct: 1.0      # At +1.0% (+Rs. 5,000) daily profit, arm lock
+    profit_lock_floor_pct: 0.9        # Floor guaranteed at +0.90% (+Rs. 4,500) daily profit
+    max_open_positions: 3             # Max concurrent main strategy positions (3 main + 2 scalp = 5)
+    max_mis_leverage: 4.5             # Up to 4.5x intraday MIS gross leverage
     max_single_trade_notional: 250000.0  # Rs. 2,50,000 hard max single-trade notional cap
 
   TIER_1_MICRO:

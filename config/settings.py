@@ -106,6 +106,10 @@ class Settings(BaseSettings):
         default=250000.0,
         description="Maximum single-trade notional exposure cap (INR) on TIER_0_PAPER",
     )
+    risk_per_trade_pct: float = Field(
+        default=0.0035,
+        description="TIER_0_PAPER 1R risk per trade fraction (0.0035 = 0.35% / Rs.1,750 on Rs.5,00,000)",
+    )
     disable_daily_loss_limit_in_paper: bool = Field(
         default=True,
         description="Disable -1.5% daily loss circuit breaker in PAPER mode so forward tests run until 15:10 IST",
@@ -128,12 +132,16 @@ class Settings(BaseSettings):
         default=True,
         description="Enable MORNING_GAP_FILL overnight gap reversal strategy (09:30-11:00 IST)",
     )
+    max_daily_trades: int = Field(
+        default=6,
+        description="Maximum total new trade entries allowed per IST trading session across all strategies",
+    )
     max_positions: int = Field(
-        default=10,
+        default=3,
         description="Max concurrent open positions dedicated to main M5 strategies",
     )
     max_scalp_positions: int = Field(
-        default=5,
+        default=2,
         description="Dedicated concurrent open slots for isolated NIFTY50_SCALP strategy",
     )
     max_gross_leverage: float = Field(

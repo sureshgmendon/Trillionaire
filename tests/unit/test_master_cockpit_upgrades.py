@@ -793,8 +793,8 @@ async def test_profit_lock_5k_and_6k_strong_day_bonus_ladder():
         parent_index="NIFTY IT",
         side=Side.BUY,
         entry_price=1500.0,
-        stop_loss=1495.0,  # risk/share = Rs.5 -> normal 500 shares capped to 150k=100; 0.5x caps notional at 112.5k = 75 shares
-        target_price=1508.0,
+        stop_loss=1495.0,  # risk/share = Rs.5; TP = +9 (1.8R) -> 0.5x notional cap = 125k -> <= 83 shares
+        target_price=1509.0,
         confidence=0.85,
         strategy_name="TREND_MOMENTUM",
         generated_at_ist=datetime(2026, 12, 2, 11, 5, tzinfo=IST_TZ),

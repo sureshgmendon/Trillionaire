@@ -112,7 +112,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           setDataFeeder("ZERODHA_KITE");
           setCapitalTier(data.active_capital_tier);
           setAllocatedCapital(String(data.allocated_capital ?? 500000));
-          setRiskPerTradePct(String(data.risk_per_trade_pct ?? 0.5));
+          setRiskPerTradePct(String(data.risk_per_trade_pct ?? 0.35));
           setMinTradePrice(String(data.min_trade_price ?? 1000));
           setMaxTradePrice(String(data.max_trade_price ?? 7000));
           setMinDailyAdrRupees(String(data.min_daily_adr_rupees ?? 10));
@@ -368,7 +368,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                     </label>
                     <div className="grid grid-cols-2 gap-3">
                       {[
-                        { id: "TIER_0_PAPER", name: "TIER 0 (PAPER)", cap: "₹5,00,000 Virtual", pos: "10 Main + 5 Quick Scalp (15 Max Positions)" },
+                        { id: "TIER_0_PAPER", name: "TIER 0 (PAPER)", cap: "₹5,00,000 Virtual", pos: "3 Main + 2 Scalp (6 Trades/Day Max)" },
                         { id: "TIER_1_MICRO", name: "TIER 1 (MICRO)", cap: "₹1,00,000 Live", pos: "Max 2 Pos" },
                         { id: "TIER_2_GROWTH", name: "TIER 2 (GROWTH)", cap: "₹5,00,000 Live", pos: "Max 3 Pos" },
                         { id: "TIER_3_SCALE", name: "TIER 3 (SCALE)", cap: "₹10,00,000 Live", pos: "Max 4 Pos" },

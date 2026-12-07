@@ -42,6 +42,7 @@ class PortfolioRiskGatekeeper:
         max_open_positions: Optional[int] = None,
         max_mis_leverage: Optional[float] = None,
         max_scalp_positions: Optional[int] = None,
+        max_daily_trades: Optional[int] = None,
         max_single_trade_notional: Optional[float] = None,
         profit_lock_arm_pct: Optional[float] = None,
         scalp_risk_pct: float = 0.002,
@@ -85,14 +86,17 @@ class PortfolioRiskGatekeeper:
         self.max_open_positions: int = (
             max_open_positions
             if max_open_positions is not None
-            else int(tier_config.get("max_open_positions", getattr(settings, "max_positions", 10)))
+            else int(tier_config.get("max_open_positions", getattr(settings, "max_positions", 3)))
         )
         default_lev = float(getattr(settings, "max_gross_leverage", 4.5)) if self.tier_name == "TIER_0_PAPER" else 3.0
         self.max_mis_leverage: float = (
             max_mis_leverage if max_mis_leverage is not None else float(tier_config.get("max_mis_leverage", default_lev))
         )
         self.max_scalp_positions: int = (
-            max_scalp_positions if max_scalp_positions is not None else int(getattr(settings, "max_scalp_positions", 5))
+            max_scalp_positions if max_scalp_positions is not None else int(getattr(settings, "max_scalp_positions", 2))
+        )
+        self.max_daily_trades: int = (
+            max_daily_trades if max_daily_trades is not None else int(getattr(settings, "max_daily_trades", 6))
         )
         self.max_single_trade_notional: float = float(
             max_single_trade_notional
@@ -150,10 +154,10 @@ class PortfolioRiskGatekeeper:
             return {
                 "allocated_capital": 500000.0,
                 "max_daily_loss_pct": 1.5,
-                "risk_per_trade_pct": 0.5,
-                "profit_lock_trigger_pct": 1.2,
-                "profit_lock_floor_pct": 0.6,
-                "max_open_positions": 10,
+                "risk_per_trade_pct": 0.35,
+                "profit_lock_trigger_pct": 1.0,
+                "profit_lock_floor_pct": 0.9,
+                "max_open_positions": 3,
                 "max_mis_leverage": 4.5,
             }
 
@@ -163,10 +167,10 @@ class PortfolioRiskGatekeeper:
         tier_config = self._load_tier_config(tier_name)
         self.allocated_capital = float(tier_config.get("allocated_capital", 500000.0))
         self.max_daily_loss_pct = float(tier_config.get("max_daily_loss_pct", 1.5))
-        self.risk_per_trade_pct = float(tier_config.get("risk_per_trade_pct", 0.5))
-        self.profit_lock_trigger_pct = float(tier_config.get("profit_lock_trigger_pct", 1.2))
-        self.profit_lock_floor_pct = float(tier_config.get("profit_lock_floor_pct", 0.6))
-        self.max_open_positions = int(tier_config.get("max_open_positions", 10))
+        self.risk_per_trade_pct = float(tier_config.get("risk_per_trade_pct", 0.35))
+        self.profit_lock_trigger_pct = float(tier_config.get("profit_lock_trigger_pct", 1.0))
+        self.profit_lock_floor_pct = float(tier_config.get("profit_lock_floor_pct", 0.9))
+        self.max_open_positions = int(tier_config.get("max_open_positions", getattr(settings, "max_positions", 3)))
         self.max_mis_leverage = float(tier_config.get("max_mis_leverage", 4.5 if tier_name == "TIER_0_PAPER" else 3.0))
         self.max_single_trade_notional = float(
             tier_config.get("max_single_trade_notional", getattr(settings, "max_single_trade_notional", 250000.0))
@@ -353,7 +357,20 @@ class PortfolioRiskGatekeeper:
             )
             return 0
 
-        # 4. Sizing by Isolated Risk Budget
+        # 3b. Daily Overtrading Cap (default max_daily_trades = 6 across all strategies)
+        total_trades_today = len(self.open_positions) + self.completed_trades_count
+        if (
+            self.max_daily_trades > 0
+            and signal.tradingsymbol not in self.open_positions
+            and total_trades_today >= self.max_daily_trades
+        ):
+            logger.warning(
+                f"[DAILY TRADE CAP] Cannot size {signal.tradingsymbol}: Max daily trades "
+                f"({total_trades_today}/{self.max_daily_trades}) reached"
+            )
+            return 0
+
+        # 4. Strict Mathematical Expectancy Gate (TP >= 1.75 * SL) & Risk-Budget Sizing
         risk_per_share = abs(signal.entry_price - signal.stop_loss)
         if risk_per_share <= 0.01:
             logger.warning(
@@ -361,11 +378,28 @@ class PortfolioRiskGatekeeper:
             )
             return 0
 
+        reward_per_share = abs(signal.target_price - signal.entry_price)
+        wrong_side_tp = (
+            (signal.side == Side.BUY and signal.target_price <= signal.entry_price)
+            or (signal.side == Side.SELL and signal.target_price >= signal.entry_price)
+        )
+        if wrong_side_tp or reward_per_share < (risk_per_share * 1.75 - 1e-6):
+            logger.warning(
+                f"[EXPECTANCY GATE REJECTED] Cannot size {signal.tradingsymbol}: "
+                f"TP distance Rs.{reward_per_share:.2f} < 1.75x SL distance Rs.{risk_per_share:.2f}"
+            )
+            return 0
+
         ladder_mult = 0.5 if self.bonus_half_size_active else 1.0
         if is_scalp:
             capital_at_risk = self.allocated_capital * self.scalp_risk_pct * sentinel_multiplier * ladder_mult
         else:
-            capital_at_risk = self.allocated_capital * (self.risk_per_trade_pct / 100.0) * sentinel_multiplier * ladder_mult
+            risk_fraction = (
+                self.risk_per_trade_pct
+                if 0.0 < self.risk_per_trade_pct <= 0.02
+                else (self.risk_per_trade_pct / 100.0)
+            )
+            capital_at_risk = self.allocated_capital * risk_fraction * sentinel_multiplier * ladder_mult
         target_shares = int(capital_at_risk // risk_per_share)
         if target_shares <= 0:
             logger.info(
@@ -405,7 +439,7 @@ class PortfolioRiskGatekeeper:
             )
             return 0
 
-        # 6. Hard Post-Tax Expectancy Gate: gross TP must be >= 3.0x estimated Zerodha MIS round-trip charges
+        # 6. Hard Post-Tax Expectancy Gate: gross TP must be >= 4.0x estimated Zerodha MIS round-trip charges
         try:
             tp_breakdown = calculate_mis_net_pnl(
                 entry_price=float(signal.entry_price),
@@ -413,10 +447,10 @@ class PortfolioRiskGatekeeper:
                 quantity=final_shares,
                 side=signal.side,
             )
-            if tp_breakdown.gross_pnl <= 0 or tp_breakdown.gross_pnl < (3.0 * tp_breakdown.total_charges):
+            if tp_breakdown.gross_pnl <= 0 or tp_breakdown.gross_pnl < (4.0 * tp_breakdown.total_charges):
                 logger.warning(
                     f"[POST-TAX GATE REJECTED] {signal.tradingsymbol}: Gross TP Rs.{tp_breakdown.gross_pnl:.2f} "
-                    f"< 3.0x est. Zerodha MIS charges Rs.{tp_breakdown.total_charges:.2f}"
+                    f"< 4.0x est. Zerodha MIS charges Rs.{tp_breakdown.total_charges:.2f}"
                 )
                 return 0
         except Exception as exc:

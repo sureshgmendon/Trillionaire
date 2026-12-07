@@ -36,7 +36,7 @@ from trading_engine.strategy.live_runner import compute_adr_scaled_sl_tp
 
 SCALP_STRATEGY_NAME = "NIFTY50_SCALP"
 NIFTY_INDEX_SYMBOL = "NIFTY 50"
-COOLDOWN_SECONDS = 15 * 60
+COOLDOWN_SECONDS = 30 * 60
 EMA20_ALPHA = 2.0 / 21.0
 FLAT_EMA_SLOPE_PCT = 0.0002
 
@@ -177,6 +177,8 @@ class Nifty50Scalper:
         self._logged_stock_keys: set[Tuple[str, datetime]] = set()
         self._last_signal_at: Dict[str, datetime] = {}
         self._last_loss_at: Dict[str, datetime] = {}
+        self._last_closed_at: Dict[str, datetime] = {}
+        self._session_sides: Dict[Tuple[str, date], Side] = {}
         self.emitted_signals: List[Signal] = []
 
         self.bus.subscribe(CandleCloseEvent, self.on_candle_close)
@@ -301,7 +303,8 @@ class Nifty50Scalper:
         realized_pnl: Optional[float] = None,
         exit_time: Optional[datetime] = None,
     ) -> None:
-        """Enforces a 15-minute per-symbol cooldown whenever a trade closes at a loss."""
+        """Enforces a 30-minute per-symbol cooldown after any closed trade and tracks session side."""
+        side_val: Optional[Side] = None
         if isinstance(trade_or_symbol, str):
             sym = trade_or_symbol
             pnl_val = float(realized_pnl or 0.0)
@@ -310,11 +313,18 @@ class Nifty50Scalper:
             sym = getattr(trade_or_symbol, "symbol", "") or getattr(trade_or_symbol, "tradingsymbol", "")
             pnl_val = float(getattr(trade_or_symbol, "realized_pnl", 0.0) or 0.0)
             ex_ts = getattr(trade_or_symbol, "exit_time", None) or datetime.now(IST_TZ)
+            raw_side = getattr(trade_or_symbol, "side", None)
+            if isinstance(raw_side, Side):
+                side_val = raw_side
 
-        if not sym or pnl_val >= 0.0:
+        if not sym:
             return
         ex_ist = ex_ts.astimezone(IST_TZ) if ex_ts.tzinfo else ex_ts.replace(tzinfo=IST_TZ)
-        self._last_loss_at[sym] = ex_ist
+        self._last_closed_at[sym] = ex_ist
+        if pnl_val < 0.0:
+            self._last_loss_at[sym] = ex_ist
+        if side_val is not None:
+            self._session_sides.setdefault((sym, ex_ist.date()), side_val)
 
     def _resolve_cpr_bounds(self, symbol: str) -> Optional[Tuple[float, float]]:
         if symbol in self._cpr_levels:
@@ -513,7 +523,7 @@ class Nifty50Scalper:
             return
 
         if self._in_cooldown(sym, bar_ts):
-            await self._emit_funnel_log(candle, "EVAL", False, "M1 scalp skipped: 15m symbol/post-loss cooldown active")
+            await self._emit_funnel_log(candle, "EVAL", False, "M1 scalp skipped: 30m symbol cooldown active")
             return
 
         sentinel_tag = self.sentinel.get_effective_risk_multiplier(sym)
@@ -561,6 +571,25 @@ class Nifty50Scalper:
             if (sym, bar_ts) not in self._logged_stock_keys:
                 self._remember_stock_log_key(sym, bar_ts)
                 await self._emit_funnel_log(candle, "STOCK", False, stock_reason)
+            return
+
+        prev_session_side = self._session_sides.get((sym, bar_ts.date()))
+        if prev_session_side is not None and prev_session_side != side:
+            flip_msg = (
+                f"Blocked same-session flip-flop: {sym} already traded "
+                f"{prev_session_side.value} today (cannot flip to {side.value})"
+            )
+            if count_funnel:
+                ema_val = float(self._m1_ema20.get(sym, candle.close))
+                await self._emit_funnel_log(
+                    candle,
+                    "EVAL",
+                    True,
+                    f"M1 MTF MACD evaluated (EMA20={ema_val:.2f}, Close={candle.close:.2f})",
+                )
+            if (sym, bar_ts) not in self._logged_stock_keys:
+                self._remember_stock_log_key(sym, bar_ts)
+                await self._emit_funnel_log(candle, "STOCK", False, flip_msg)
             return
 
         if not count_funnel:
@@ -612,6 +641,7 @@ class Nifty50Scalper:
             metadata=metadata,
         )
         self._last_signal_at[sym] = bar_ts
+        self._session_sides.setdefault((sym, bar_ts.date()), side)
         self.emitted_signals.append(sig)
         self._increment_funnel_counter("passed_stock_rule")
         self._increment_funnel_counter("passed_sector_filter")
@@ -802,6 +832,14 @@ class Nifty50Scalper:
         if not confirmed:
             return None, f"Completed M5 MACD not aligned with {candidate_side.value}"
 
+        m5_hist = self._m5_history.get(sym)
+        if m5_hist:
+            last_m5 = m5_hist[-1]
+            if candidate_side == Side.BUY and last_m5.close < last_m5.open:
+                return None, "Completed M5 candle body bearish; awaiting bullish M5 confirmation"
+            if candidate_side == Side.SELL and last_m5.close > last_m5.open:
+                return None, "Completed M5 candle body bullish; awaiting bearish M5 confirmation"
+
         return candidate_side, f"Passed MTF MACD + 2-candle rule ({candidate_side.value} | 4H/2H/1H/30m + M5 aligned)"
 
     def _increment_funnel_counter(self, key: str) -> None:
@@ -877,10 +915,10 @@ class Nifty50Scalper:
         return float(fallback_close)
 
     def _in_cooldown(self, sym: str, now_ts: datetime) -> bool:
-        for ts in (self._last_signal_at.get(sym), self._last_loss_at.get(sym)):
+        for ts in (self._last_signal_at.get(sym), self._last_loss_at.get(sym), self._last_closed_at.get(sym)):
             if ts is None:
                 continue
-            prev_ist = ts.astimezone(IST_TZ) if ts.tzinfo else ts
+            prev_ist = ts.astimezone(IST_TZ) if ts.tzinfo else ts.replace(tzinfo=IST_TZ)
             if (now_ts - prev_ist).total_seconds() < COOLDOWN_SECONDS:
                 return True
         return False

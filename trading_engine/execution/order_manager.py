@@ -14,10 +14,10 @@ and real-time position monitoring:
 
 import asyncio
 from collections import deque
-from datetime import datetime
+from datetime import date, datetime
 import json
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import uuid
 from loguru import logger
 
@@ -100,10 +100,15 @@ class OrderManager:
         self.closed_trades: List[ClosedTrade] = []
         # Symbols currently pending exit order execution (to prevent duplicate exits)
         self._exiting_symbols: set[str] = set()
-        # Atomic per-symbol duplicate entry locks & 15-min post-loss cooldown tracking
+        # Atomic per-symbol duplicate entry locks, 30-min post-trade cooldown, & session direction locks
         self._symbol_locks: Dict[str, asyncio.Lock] = {}
         self._pending_entry_symbols: set[str] = set()
         self._last_loss_exit_at: Dict[str, datetime] = {}
+        self._last_closed_exit_at: Dict[str, datetime] = {}
+        self._session_traded_sides: Dict[Tuple[str, date], Side] = {}
+        self.max_daily_trades: Optional[int] = (
+            getattr(risk_gatekeeper, "max_daily_trades", None) if risk_gatekeeper is not None else None
+        )
         # Live tick cache for price sanity validation
         self._latest_ticks: Dict[str, Tick] = {}
         # Active OCO exit legs: symbol -> {"sl_order_id": ..., "tp_order_id": ...}
@@ -285,22 +290,92 @@ class OrderManager:
         self,
         symbol: str,
         now_ts: Optional[datetime] = None,
-        cooldown_seconds: int = 900,
+        cooldown_seconds: int = 1800,
     ) -> bool:
-        """Returns True when symbol closed a losing trade within the last 15 minutes."""
-        last_loss = self._last_loss_exit_at.get(symbol)
-        if last_loss is None:
-            return False
+        """Returns True when symbol closed any trade (win or loss) within the last 30 minutes."""
         ref = now_ts or datetime.now(IST_TZ)
         ref_ist = ref.astimezone(IST_TZ) if ref.tzinfo else ref.replace(tzinfo=IST_TZ)
-        loss_ist = last_loss.astimezone(IST_TZ) if last_loss.tzinfo else last_loss.replace(tzinfo=IST_TZ)
-        return (ref_ist - loss_ist).total_seconds() < cooldown_seconds
+        for ts in (self._last_closed_exit_at.get(symbol), self._last_loss_exit_at.get(symbol)):
+            if ts is None:
+                continue
+            exit_ist = ts.astimezone(IST_TZ) if ts.tzinfo else ts.replace(tzinfo=IST_TZ)
+            if (ref_ist - exit_ist).total_seconds() < cooldown_seconds:
+                return True
+        return False
+
+    def has_opposite_session_trade(
+        self,
+        symbol: str,
+        side: Side,
+        eval_dt: Optional[datetime] = None,
+    ) -> bool:
+        """Returns True if symbol already traded the opposite direction in today's IST session."""
+        ref = eval_dt or datetime.now(IST_TZ)
+        ref_ist = ref.astimezone(IST_TZ) if ref.tzinfo else ref.replace(tzinfo=IST_TZ)
+        target_date = ref_ist.date()
+
+        recorded_side = self._session_traded_sides.get((symbol, target_date))
+        if recorded_side is not None and recorded_side != side:
+            return True
+
+        pos = self.open_positions.get(symbol)
+        if pos is not None and pos.side != side:
+            pos_dt = (
+                pos.entry_time.astimezone(IST_TZ)
+                if getattr(pos.entry_time, "tzinfo", None)
+                else pos.entry_time.replace(tzinfo=IST_TZ)
+            )
+            if pos_dt.date() == target_date:
+                return True
+
+        for ct in self.closed_trades:
+            if ct.symbol != symbol:
+                continue
+            ct_dt = ct.entry_time.astimezone(IST_TZ) if ct.entry_time.tzinfo else ct.entry_time.replace(tzinfo=IST_TZ)
+            if ct_dt.date() == target_date and ct.side != side:
+                return True
+        return False
+
+    def count_daily_entries(self, trade_date: Optional[date] = None) -> int:
+        """Counts total non-rejected entry trades opened or completed on trade_date."""
+        target_date = trade_date or datetime.now(IST_TZ).date()
+        entry_ids_today = {
+            o.order_id
+            for o in self.orders.values()
+            if not o.is_exit
+            and o.status not in (OrderStatus.CANCELLED, OrderStatus.REJECTED)
+            and (
+                o.created_at_ist.astimezone(IST_TZ)
+                if o.created_at_ist.tzinfo
+                else o.created_at_ist.replace(tzinfo=IST_TZ)
+            ).date() == target_date
+        }
+        closed_non_partial_today = {
+            t.order_id
+            for t in self.closed_trades
+            if not t.is_partial
+            and (
+                t.entry_time.astimezone(IST_TZ)
+                if t.entry_time.tzinfo
+                else t.entry_time.replace(tzinfo=IST_TZ)
+            ).date() == target_date
+        }
+        open_today = sum(
+            1
+            for p in self.open_positions.values()
+            if (
+                p.entry_time.astimezone(IST_TZ)
+                if getattr(p.entry_time, "tzinfo", None)
+                else p.entry_time.replace(tzinfo=IST_TZ)
+            ).date() == target_date
+        )
+        return max(len(entry_ids_today), len(closed_non_partial_today) + open_today)
 
     async def submit_signal_order(self, signal: Signal, quantity: int) -> Optional[Order]:
         """
         Converts an approved strategy signal into an actionable marketable limit Order.
-        Enforces strict 1-position-per-symbol duplicate lock, 15m post-loss cooldown,
-        rate limit, and price sanity guard.
+        Enforces strict 1-position-per-symbol duplicate lock, 30m post-trade cooldown,
+        same-session flip-flop ban, daily trade cap, rate limit, and price sanity guard.
         """
         now_ist = datetime.now(IST_TZ)
         if quantity <= 0:
@@ -308,6 +383,9 @@ class OrderManager:
             return None
 
         sym = signal.tradingsymbol
+        eval_ts = signal.generated_at_ist or now_ist
+        eval_ist = eval_ts.astimezone(IST_TZ) if eval_ts.tzinfo else eval_ts.replace(tzinfo=IST_TZ)
+
         async with self._get_symbol_lock(sym):
             if self.has_active_or_pending_entry(sym):
                 logger.warning(
@@ -315,11 +393,30 @@ class OrderManager:
                 )
                 return None
 
-            if self.is_in_post_loss_cooldown(sym, signal.generated_at_ist or now_ist):
+            if self.is_in_post_loss_cooldown(sym, eval_ist):
                 logger.warning(
-                    f"[COOLDOWN LOCK] Blocked re-entry for {sym}: 15-minute post-loss cooldown active"
+                    f"[COOLDOWN LOCK] Blocked re-entry for {sym}: 30-minute post-trade cooldown active"
                 )
                 return None
+
+            if self.has_opposite_session_trade(sym, signal.side, eval_ist):
+                logger.warning(
+                    f"[FLIP-FLOP LOCK] Blocked {signal.side.value} on {sym}: opposite direction already traded today"
+                )
+                return None
+
+            effective_max_daily = (
+                self.max_daily_trades
+                if self.max_daily_trades is not None
+                else (getattr(self.risk_gatekeeper, "max_daily_trades", None) if self.risk_gatekeeper is not None else None)
+            )
+            if effective_max_daily is not None and effective_max_daily > 0:
+                entries_today = self.count_daily_entries(eval_ist.date())
+                if entries_today >= effective_max_daily:
+                    logger.warning(
+                        f"[DAILY TRADE CAP] Blocked {sym}: max_daily_trades ({entries_today}/{effective_max_daily}) reached"
+                    )
+                    return None
 
             self._pending_entry_symbols.add(sym)
             try:
@@ -365,6 +462,7 @@ class OrderManager:
                 self._tp_sl_lock_level.pop(sym, None)
 
                 self.orders[order.order_id] = order
+                self._session_traded_sides[(sym, eval_ist.date())] = signal.side
                 self._persist_order_to_redis(order)
                 self._notify_state_change()
                 logger.info(
@@ -942,6 +1040,10 @@ class OrderManager:
                             )
                             self._persist_realized_pnl_to_redis(self.risk_gatekeeper.realized_daily_pnl)
 
+                        self._last_closed_exit_at[sym] = exit_ts
+                        entry_dt_ist = entry_ts.astimezone(IST_TZ) if entry_ts.tzinfo else entry_ts.replace(tzinfo=IST_TZ)
+                        self._session_traded_sides[(sym, exit_ts.date())] = pos.side
+                        self._session_traded_sides[(sym, entry_dt_ist.date())] = pos.side
                         if realized_pnl < 0:
                             self._last_loss_exit_at[sym] = exit_ts
 

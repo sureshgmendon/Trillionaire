@@ -7,7 +7,7 @@ Comprehensive verification tests for Quantitative Architect Upgrades:
 5. Gemini model upgrade to gemini-2.5-flash -> gemini-2.0-flash.
 """
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 import uuid
 import pytest
@@ -485,26 +485,192 @@ async def test_gemini_3_8_flash_model_endpoints(monkeypatch):
 
 def test_wider_adr_scaled_sl_tp_breathing_space_and_min_floors():
     """
-    Verifies wider ADR-scaled SL (20%-25% ADR, hard floor Rs.5.00) and positive-RR TP
-    (25%-35% ADR, hard floor Rs.6.50, TP >= 1.25 * SL) across min_trade_price -> max_trade_price.
+    Verifies strict positive expectancy ADR-scaled SL (18%-22% ADR, hard floor Rs.6.00) and TP
+    (34%-42% ADR, hard floor Rs.11.00, TP >= 1.8 * SL) across min_trade_price -> max_trade_price.
     """
     from trading_engine.strategy.live_runner import compute_adr_scaled_sl_tp
 
-    # Lower boundary (min_trade_price Rs.1,000): exact 20% SL and 25% TP (or Rs.5.00 / Rs.6.50 floor)
+    # Lower boundary (min_trade_price Rs.1,000): minimum floor SL Rs.6.00 and TP Rs.11.00 (>= 1.8x SL)
     _, _, sl_low, tp_low = compute_adr_scaled_sl_tp(settings.min_trade_price, Side.BUY, adr_rupees=25.0)
-    assert sl_low == 5.0
-    assert tp_low == 6.5
-    assert tp_low >= round(1.25 * sl_low, 2)
+    assert sl_low == 6.0
+    assert tp_low == 11.0
+    assert tp_low >= round(1.8 * sl_low, 2)
 
-    # Rs.28 daily mover gets >= Rs.5.00 breathing room instead of tight Rs.2 stop
-    _, _, sl_28, tp_28 = compute_adr_scaled_sl_tp(1300.0, Side.BUY, adr_rupees=28.0)
-    assert 5.0 <= sl_28 <= 7.5
-    assert round(0.20 * 28.0, 2) <= sl_28 <= round(0.25 * 28.0, 2)
-    assert round(0.25 * 28.0, 2) <= tp_28 <= round(0.35 * 28.0, 2)
-    assert tp_28 >= round(1.25 * sl_28, 2)
+    # Rs.50 daily mover -> SL 18%-22% (9.0-11.0), TP 34%-42% (17.0-21.0), TP >= 1.8 * SL
+    _, _, sl_50, tp_50 = compute_adr_scaled_sl_tp(1300.0, Side.BUY, adr_rupees=50.0)
+    assert 9.0 <= sl_50 <= 11.0
+    assert 17.0 <= tp_50 <= 21.0
+    assert tp_50 >= round(1.8 * sl_50, 2)
 
-    # Upper boundary (max_trade_price Rs.7,000): exact 25% SL and 35% TP
+    # Upper boundary (max_trade_price Rs.7,000): exact 22% SL and 42% TP
     _, _, sl_high, tp_high = compute_adr_scaled_sl_tp(settings.max_trade_price, Side.SELL, adr_rupees=140.0)
-    assert sl_high == round(0.25 * 140.0, 2)
-    assert tp_high == round(0.35 * 140.0, 2)
-    assert tp_high >= round(1.25 * sl_high, 2)
+    assert sl_high == round(0.22 * 140.0, 2)
+    assert tp_high == round(0.42 * 140.0, 2)
+    assert tp_high >= round(1.8 * sl_high, 2)
+
+
+@pytest.mark.asyncio
+async def test_positive_expectancy_gate_trade_cap_30m_cooldown_and_5k_profit_lock():
+    """
+    Verifies all 4 expectancy & overtrading safeguards:
+    1. PortfolioRiskGatekeeper rejects signals with TP < 1.75 * SL or gross profit < 4.0x Zerodha charges.
+    2. TIER_0_PAPER sizes 0.35% 1R risk (Rs.1,750 on Rs.5L) cleanly to net ~+Rs.2,800-3,150 per 1.8R winner.
+    3. OrderManager enforces 30m post-trade cooldown after ANY closed trade, bans opposite-side flip-flops,
+       and enforces max_daily_trades = 6 across the session.
+    4. Profit-Lock arms at +Rs.5,000 (+1.0%) and flattens at tight +Rs.4,500 (+0.90%) guaranteed floor.
+    """
+    bus = EventBus()
+    flatten_calls: list[str] = []
+
+    async def mock_flatten(reason: str):
+        flatten_calls.append(reason)
+
+    gk = PortfolioRiskGatekeeper(
+        event_bus=bus,
+        tier_name="TIER_0_PAPER",
+        allocated_capital=500000.0,
+        flatten_handler=mock_flatten,
+        enable_profit_lock=True,
+    )
+    assert settings.risk_per_trade_pct == 0.0035
+    assert settings.max_daily_trades == 6
+    assert gk.max_daily_trades == 6
+    assert gk.max_open_positions == 3
+    assert gk.max_scalp_positions == 2
+
+    t0 = datetime.now(IST_TZ).replace(hour=10, minute=5, second=0, microsecond=0)
+
+    # 1a) Reject signal with TP < 1.75 * SL (SL=10, TP=15 -> 1.5x < 1.75x)
+    bad_rr = Signal(
+        signal_id="sig-bad-rr",
+        tradingsymbol="HDFCBANK",
+        parent_index="NIFTY BANK",
+        side=Side.BUY,
+        entry_price=1600.0,
+        stop_loss=1590.0,
+        target_price=1615.0,
+        confidence=0.85,
+        strategy_name="TREND_MOMENTUM",
+        generated_at_ist=t0,
+    )
+    assert gk.calculate_position_size(bad_rr) == 0
+
+    # 1b) Reject signal where gross TP < 4.0x estimated Zerodha MIS charges
+    # e.g. Rs.6,500 stock sized small (risk=Rs.200 => 8 shares => gross TP ~ Rs.2,800? Force tiny TP/charge via high price, tight nominal TP vs turnover charges)
+    tiny_edge = Signal(
+        signal_id="sig-4x-charge",
+        tradingsymbol="RELIANCE",
+        parent_index="NIFTY ENERGY",
+        side=Side.BUY,
+        entry_price=5000.0,
+        stop_loss=4999.0,  # Rs.1 SL -> 50 shares (250k cap)
+        target_price=5001.8,  # Rs.1.80 TP (passes 1.75x RR), gross=Rs.90 vs ~Rs.220 MIS charges (< 4.0x)
+        confidence=0.85,
+        strategy_name="TREND_MOMENTUM",
+        generated_at_ist=t0,
+    )
+    assert gk.calculate_position_size(tiny_edge) == 0
+
+    # 2) Valid 1.8R signal sizes Rs.1,750 risk budget (0.35% of Rs.5,00,000) cleanly
+    good_sig = Signal(
+        signal_id="sig-good-rr",
+        tradingsymbol="INFY",
+        parent_index="NIFTY IT",
+        side=Side.BUY,
+        entry_price=1800.0,
+        stop_loss=1784.0,     # Rs.16 SL -> 1750 // 16 = 109 shares (Rs.1,96,200 <= Rs.2.5L cap)
+        target_price=1828.8,  # Rs.28.80 TP (1.8R) -> gross +Rs.3,139.20 -> nets ~+Rs.2,900
+        confidence=0.90,
+        strategy_name="TREND_MOMENTUM",
+        generated_at_ist=t0,
+    )
+    qty = gk.calculate_position_size(good_sig)
+    assert qty == 109
+
+    # 3) OrderManager: 30m post-trade cooldown (even on winners), flip-flop ban, and max_daily_trades=6 cap
+    broker = PaperBroker(event_bus=bus)
+    om = OrderManager(event_bus=bus, broker=broker, risk_gatekeeper=gk, enable_oco_brackets=False, max_orders_per_sec=25)
+    for sym_i, px_i in [("INFY", 1800.0), ("TCS", 3800.0), ("LT", 4000.0), ("SBIN", 1100.0), ("HDFCBANK", 1600.0), ("AXISBANK", 1200.0), ("ICICIBANK", 1300.0)]:
+        broker.set_latest_tick(Tick(instrument_token=1, tradingsymbol=sym_i, timestamp_ist=t0, ltp=px_i, volume=1000, bid=px_i - 0.1, ask=px_i + 0.1))
+
+    # Open & profitably close INFY -> triggers 30-min cooldown + locks session side to BUY
+    ord1 = await om.submit_signal_order(good_sig, quantity=10)
+    assert ord1 is not None and ord1.status == OrderStatus.FILLED
+    await om.exit_position("INFY", reason="TARGET_HIT")
+    exit_wall = datetime.now(IST_TZ)
+    assert om.is_in_post_loss_cooldown("INFY", exit_wall + timedelta(minutes=20)) is True
+    assert om.is_in_post_loss_cooldown("INFY", exit_wall + timedelta(minutes=31)) is False
+    # Flip-flop SELL on INFY blocked even after 30 minutes
+    flip_sig = Signal(
+        signal_id="sig-flip",
+        tradingsymbol="INFY",
+        parent_index="NIFTY IT",
+        side=Side.SELL,
+        entry_price=1805.0,
+        stop_loss=1815.0,
+        target_price=1785.0,
+        confidence=0.85,
+        strategy_name="TREND_MOMENTUM",
+        generated_at_ist=exit_wall + timedelta(minutes=35),
+    )
+    assert await om.submit_signal_order(flip_sig, quantity=10) is None
+
+    # Submit 5 more closed trades (total 6 daily entries); 7th entry is blocked by max_daily_trades=6
+    for idx, (sym_k, px_k) in enumerate([("TCS", 3800.0), ("LT", 4000.0), ("SBIN", 1100.0), ("HDFCBANK", 1600.0), ("AXISBANK", 1200.0)], start=2):
+        sk = Signal(
+            signal_id=f"sig-{idx}",
+            tradingsymbol=sym_k,
+            parent_index="NIFTY 50",
+            side=Side.BUY,
+            entry_price=px_k,
+            stop_loss=px_k - 10.0,
+            target_price=px_k + 20.0,
+            confidence=0.85,
+            strategy_name="TREND_MOMENTUM",
+            generated_at_ist=t0 + timedelta(minutes=idx),
+        )
+        ok = await om.submit_signal_order(sk, quantity=5)
+        assert ok is not None
+        await om.exit_position(sym_k, reason="TARGET_HIT")
+
+    sig_7 = Signal(
+        signal_id="sig-7",
+        tradingsymbol="ICICIBANK",
+        parent_index="NIFTY BANK",
+        side=Side.BUY,
+        entry_price=1300.0,
+        stop_loss=1290.0,
+        target_price=1320.0,
+        confidence=0.85,
+        strategy_name="TREND_MOMENTUM",
+        generated_at_ist=t0 + timedelta(minutes=10),
+    )
+    assert await om.submit_signal_order(sig_7, quantity=5) is None
+    assert gk.calculate_position_size(sig_7) == 0
+
+    # 4) +Rs.5,000 Profit Lock arms & +Rs.4,500 tight floor flattens and locks session
+    gk.reset_daily_state(trade_date=t0.date())
+    gk.set_flatten_handler(mock_flatten)
+    gk.realized_daily_pnl = 3200.0
+    gk.set_trade_stats(winning_trades=1, completed_trades=2)
+    gk.register_position(
+        Position(
+            tradingsymbol="RELIANCE",
+            side=Side.BUY,
+            quantity=100,
+            average_entry_price=2500.0,
+            ltp=2500.0,
+            stop_loss=2490.0,
+            target_price=2520.0,
+            strategy_name="TREND_MOMENTUM",
+            entry_time=t0,
+        )
+    )
+    # Crosses +Rs.5,000 MTM at 12:00 IST -> arms +Rs.4,500 floor
+    await gk.process_tick(Tick(instrument_token=738561, tradingsymbol="RELIANCE", timestamp_ist=datetime(2026, 12, 7, 12, 0, tzinfo=IST_TZ), ltp=2518.0, volume=5000, bid=2517.9, ask=2518.1))
+    assert gk.profit_lock_armed is True
+    assert gk.active_profit_floor_inr == 4500.0
+    # Pulls back to +Rs.4,500 MTM -> triggers FLATTEN_ALL and locks session
+    await gk.process_tick(Tick(instrument_token=738561, tradingsymbol="RELIANCE", timestamp_ist=datetime(2026, 12, 7, 12, 5, tzinfo=IST_TZ), ltp=2513.0, volume=6000, bid=2512.9, ask=2513.1))
+    assert gk.profit_lock_floor_hit is True
+    assert flatten_calls == ["PROFIT_LOCK_FLOOR_REACHED"]
