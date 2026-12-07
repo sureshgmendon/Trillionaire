@@ -49,13 +49,13 @@ def compute_adr_scaled_sl_tp(
     adr_rupees: float,
 ) -> Tuple[float, float, float, float]:
     """
-    Computes positive Reward-to-Risk Target & Stop-Loss distances from each stock's
-    daily breathing space (adr_points) and LTP (across Rs.1,000 - Rs.7,000):
-    - Target (TP): 15% - 20% of daily breathing space (0.15 at Rs.1,000 -> 0.20 at Rs.7,000,
-      minimum floor Rs.3.00; e.g. +Rs.3 to +Rs.5 on 10-15 pt movers, +Rs.8 to +Rs.10 on Rs.50 movers).
-    - Stop-Loss (SL): 10% - 14% of daily breathing space (0.10 at Rs.1,000 -> 0.14 at Rs.7,000,
-      minimum floor Rs.2.00; e.g. -Rs.2 to -Rs.3 on 10-15 pt movers, -Rs.5 to -Rs.6 on Rs.50 movers).
-    Guarantees TP > SL (~1.4x - 1.5x reward-to-risk).
+    Computes positive Reward-to-Risk Stop-Loss & Target distances from each stock's
+    daily breathing space (adr_points) and LTP (across min_trade_price - max_trade_price):
+    - Stop-Loss (SL): 20% - 25% of daily breathing space (0.20 at min_trade_price -> 0.25 at max_trade_price,
+      hard minimum floor Rs.5.00 so Rs.25-Rs.30 movers get Rs.5.00-Rs.7.50 of breathing room).
+    - Target (TP): 25% - 35% of daily breathing space (0.25 at min_trade_price -> 0.35 at max_trade_price,
+      hard minimum floor Rs.6.50).
+    Enforces TP >= 1.25 * SL while keeping 3.0x estimated Zerodha MIS round-trip charge gating active.
     Returns (stop_loss_price, target_price, sl_rupees, tp_rupees).
     """
     px = float(entry_price)
@@ -63,20 +63,25 @@ def compute_adr_scaled_sl_tp(
     if adr <= 0.0:
         adr = max(10.0, round(px * 0.015, 2))
 
-    # Normalize LTP across Rs.1,000 - Rs.7,000 range -> [0.0 .. 1.0]
-    ltp_norm = min(1.0, max(0.0, (px - 1000.0) / 6000.0))
+    min_price = float(getattr(settings, "min_trade_price", 1000.0))
+    max_price = float(getattr(settings, "max_trade_price", 7000.0))
+    price_span = max(1.0, max_price - min_price)
 
-    # Target: 15% at Rs.1,000 -> 20% at Rs.7,000 (minimum Rs.3.00)
-    tp_ratio = 0.15 + 0.05 * ltp_norm
-    tp_dist = round(max(3.0, adr * tp_ratio), 2)
+    # Normalize LTP across [min_trade_price .. max_trade_price] -> [0.0 .. 1.0]
+    ltp_norm = min(1.0, max(0.0, (px - min_price) / price_span))
 
-    # Stop-Loss: 10% at Rs.1,000 -> 14% at Rs.7,000 (minimum Rs.2.00)
-    sl_ratio = 0.10 + 0.04 * ltp_norm
-    sl_dist = round(max(2.0, adr * sl_ratio), 2)
+    # Stop-Loss: 20% at min_trade_price -> 25% at max_trade_price (minimum Rs.5.00)
+    sl_ratio = 0.20 + 0.05 * ltp_norm
+    sl_dist = round(max(5.0, adr * sl_ratio), 2)
 
-    # Enforce strict positive Reward-to-Risk (TP > SL)
-    if tp_dist <= sl_dist:
-        tp_dist = round(sl_dist * 1.45, 2)
+    # Target: 25% at min_trade_price -> 35% at max_trade_price (minimum Rs.6.50)
+    tp_ratio = 0.25 + 0.10 * ltp_norm
+    tp_dist = round(max(6.5, adr * tp_ratio), 2)
+
+    # Enforce positive Reward-to-Risk (TP >= 1.25 * SL)
+    min_tp_dist = round(sl_dist * 1.25, 2)
+    if tp_dist < min_tp_dist:
+        tp_dist = min_tp_dist
 
     if side == Side.BUY:
         sl = max(0.05, round(px - sl_dist, 2))

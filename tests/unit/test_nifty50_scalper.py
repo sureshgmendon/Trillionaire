@@ -317,10 +317,12 @@ async def test_scalper_0918_start_mtf_macd_2bar_no_flat_ema_cpr_block(monkeypatc
     sell_sig = emitted[0]
     assert sell_sig.tradingsymbol == "TCS"
     assert sell_sig.side == Side.SELL
-    # Tighter positive-RR breathing space SL (10%-14% ADR) & TP (15%-20% ADR)
-    assert 10.0 <= round(sell_sig.stop_loss - sell_sig.entry_price, 2) <= 14.0
-    assert 15.0 <= round(sell_sig.entry_price - sell_sig.target_price, 2) <= 20.0
-    assert round(sell_sig.entry_price - sell_sig.target_price, 2) > round(sell_sig.stop_loss - sell_sig.entry_price, 2)
+    # Wider positive-RR breathing space SL (20%-25% ADR, min Rs.5) & TP (25%-35% ADR, min Rs.6.50)
+    sl_sell = round(sell_sig.stop_loss - sell_sig.entry_price, 2)
+    tp_sell = round(sell_sig.entry_price - sell_sig.target_price, 2)
+    assert 20.0 <= sl_sell <= 25.0
+    assert 25.0 <= tp_sell <= 35.0
+    assert tp_sell >= round(1.25 * sl_sell, 2)
 
     # 2) Unanimous 3 green 09:15-09:17 bars on RELIANCE -> triggers right at 09:18 IST even with flat EMA & inside CPR
     _seed_mtf_bias(scalper, "RELIANCE", Side.BUY, m5_crossover=True)
@@ -336,9 +338,11 @@ async def test_scalper_0918_start_mtf_macd_2bar_no_flat_ema_cpr_block(monkeypatc
     buy_sig = emitted[1]
     assert buy_sig.tradingsymbol == "RELIANCE"
     assert buy_sig.side == Side.BUY
-    assert 10.0 <= round(buy_sig.entry_price - buy_sig.stop_loss, 2) <= 14.0
-    assert 15.0 <= round(buy_sig.target_price - buy_sig.entry_price, 2) <= 20.0
-    assert round(buy_sig.target_price - buy_sig.entry_price, 2) > round(buy_sig.entry_price - buy_sig.stop_loss, 2)
+    sl_buy = round(buy_sig.entry_price - buy_sig.stop_loss, 2)
+    tp_buy = round(buy_sig.target_price - buy_sig.entry_price, 2)
+    assert 20.0 <= sl_buy <= 25.0
+    assert 25.0 <= tp_buy <= 35.0
+    assert tp_buy >= round(1.25 * sl_buy, 2)
 
 
 @pytest.mark.asyncio
@@ -488,9 +492,11 @@ async def test_no_15m_dual_break_early_exit_and_pure_mtf_macd_rules(monkeypatch)
     assert len(emitted) == 1
     assert emitted[0].tradingsymbol == "LT"
     assert emitted[0].side == Side.BUY
-    assert 8.0 <= round(emitted[0].entry_price - emitted[0].stop_loss, 2) <= 11.2
-    assert 12.0 <= round(emitted[0].target_price - emitted[0].entry_price, 2) <= 16.0
-    assert round(emitted[0].target_price - emitted[0].entry_price, 2) > round(emitted[0].entry_price - emitted[0].stop_loss, 2)
+    lt_sl = round(emitted[0].entry_price - emitted[0].stop_loss, 2)
+    lt_tp = round(emitted[0].target_price - emitted[0].entry_price, 2)
+    assert 16.0 <= lt_sl <= 20.0
+    assert 20.0 <= lt_tp <= 28.0
+    assert lt_tp >= round(1.25 * lt_sl, 2)
 
     # After 14:15 IST cutoff -> blocked cleanly
     scalper._last_signal_at.clear()
@@ -1000,9 +1006,9 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
     assert sig.side == Side.SELL
     assert sig.target_price < sig.entry_price
     adr_sell = sig.metadata["adr_rupees"]
-    assert round(0.10 * adr_sell, 2) <= sig.metadata["adr_sl_dist"] <= round(0.14 * adr_sell, 2)
-    assert round(0.15 * adr_sell, 2) <= sig.metadata["adr_tp_dist"] <= round(0.20 * adr_sell, 2)
-    assert sig.metadata["adr_tp_dist"] > sig.metadata["adr_sl_dist"]
+    assert max(5.0, round(0.20 * adr_sell, 2)) <= sig.metadata["adr_sl_dist"] <= max(5.0, round(0.25 * adr_sell, 2))
+    assert max(6.5, round(0.25 * adr_sell, 2)) <= sig.metadata["adr_tp_dist"] <= max(6.5, round(0.35 * adr_sell, 2))
+    assert sig.metadata["adr_tp_dist"] >= round(1.25 * sig.metadata["adr_sl_dist"], 2)
 
     # Toggle off suppresses MORNING_GAP_FILL on gap-down candidate
     runner.seed_prev_close("ICICIBANK", 1000.0)
@@ -1039,9 +1045,9 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
     assert sig_buy.side == Side.BUY
     assert sig_buy.target_price > sig_buy.entry_price
     adr_buy = sig_buy.metadata["adr_rupees"]
-    assert round(0.10 * adr_buy, 2) <= sig_buy.metadata["adr_sl_dist"] <= round(0.14 * adr_buy, 2)
-    assert round(0.15 * adr_buy, 2) <= sig_buy.metadata["adr_tp_dist"] <= round(0.20 * adr_buy, 2)
-    assert sig_buy.metadata["adr_tp_dist"] > sig_buy.metadata["adr_sl_dist"]
+    assert max(5.0, round(0.20 * adr_buy, 2)) <= sig_buy.metadata["adr_sl_dist"] <= max(5.0, round(0.25 * adr_buy, 2))
+    assert max(6.5, round(0.25 * adr_buy, 2)) <= sig_buy.metadata["adr_tp_dist"] <= max(6.5, round(0.35 * adr_buy, 2))
+    assert sig_buy.metadata["adr_tp_dist"] >= round(1.25 * sig_buy.metadata["adr_sl_dist"], 2)
 
     # Updated P&L Report columns: Product | Instruments | Qty | Entry | Target | LTP | SL | PL BAR | PL | CHG
     expected_prefix = ["Product", "Instruments", "Qty", "Entry", "Target", "LTP", "SL", "PL BAR", "PL", "CHG"]
@@ -1104,32 +1110,38 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
     assert settings.max_daily_swing_used_pct == 0.70
     monkeypatch.setattr(settings, "enable_vision_filter", False)
 
-    # 1. Tighter positive-RR breathing-space TP (15%-20% ADR, min 3.0) & SL (10%-14% ADR, min 2.0) across Rs.1,000 -> Rs.7,000
+    # 1. Wider breathing-space SL (20%-25% ADR, min Rs.5.00) & TP (25%-35% ADR, min Rs.6.50, TP >= 1.25*SL) across Rs.1,000 -> Rs.7,000
     sl_10, tp_10, sld_10, tpd_10 = compute_adr_scaled_sl_tp(1100.0, Side.BUY, adr_rupees=10.0)
-    assert sld_10 == 2.0 and tpd_10 == 3.0 and tpd_10 > sld_10
+    assert sld_10 == 5.0 and tpd_10 == 6.5 and tpd_10 >= round(1.25 * sld_10, 2)
     assert sl_10 == round(1100.0 - sld_10, 2) and tp_10 == round(1100.0 + tpd_10, 2)
 
     sl_15, tp_15, sld_15, tpd_15 = compute_adr_scaled_sl_tp(1200.0, Side.BUY, adr_rupees=15.0)
-    assert 2.0 <= sld_15 <= 2.2 and tpd_15 == 3.0 and tpd_15 > sld_15
+    assert sld_15 == 5.0 and tpd_15 == 6.5 and tpd_15 > sld_15
 
-    # Typical Rs.50 daily mover -> +8 to +10 Target & -5 to -6 SL
+    # Rs.28 daily mover gets Rs.5.00-Rs.7.50 breathing room instead of tight Rs.2 stops
+    _, _, sld_28, tpd_28 = compute_adr_scaled_sl_tp(1400.0, Side.BUY, adr_rupees=28.0)
+    assert 5.0 <= sld_28 <= 7.5 and round(0.20 * 28.0, 2) <= sld_28 <= round(0.25 * 28.0, 2)
+    assert round(0.25 * 28.0, 2) <= tpd_28 <= round(0.35 * 28.0, 2)
+    assert tpd_28 >= round(1.25 * sld_28, 2)
+
+    # Typical Rs.50 daily mover -> +12.5 to +17.5 Target & -10.0 to -12.5 SL
     _, _, sld_50, tpd_50 = compute_adr_scaled_sl_tp(1700.0, Side.BUY, adr_rupees=50.0)
-    assert 5.0 <= sld_50 <= 6.0 and 7.5 <= tpd_50 <= 10.0 and tpd_50 > sld_50
+    assert 10.0 <= sld_50 <= 12.5 and 12.5 <= tpd_50 <= 17.5 and tpd_50 >= round(1.25 * sld_50, 2)
 
     _, _, sld1, tpd1 = compute_adr_scaled_sl_tp(1800.0, Side.BUY, adr_rupees=30.0)
-    assert round(0.10 * 30.0, 2) <= sld1 <= round(0.14 * 30.0, 2)
-    assert round(0.15 * 30.0, 2) <= tpd1 <= round(0.20 * 30.0, 2)
-    assert tpd1 > sld1
+    assert round(0.20 * 30.0, 2) <= sld1 <= round(0.25 * 30.0, 2)
+    assert round(0.25 * 30.0, 2) <= tpd1 <= round(0.35 * 30.0, 2)
+    assert tpd1 >= round(1.25 * sld1, 2)
 
     _, _, sld2, tpd2 = compute_adr_scaled_sl_tp(3500.0, Side.SELL, adr_rupees=68.0)
-    assert round(0.10 * 68.0, 2) <= sld2 <= round(0.14 * 68.0, 2)
-    assert round(0.15 * 68.0, 2) <= tpd2 <= round(0.20 * 68.0, 2)
-    assert tpd2 > sld2
+    assert round(0.20 * 68.0, 2) <= sld2 <= round(0.25 * 68.0, 2)
+    assert round(0.25 * 68.0, 2) <= tpd2 <= round(0.35 * 68.0, 2)
+    assert tpd2 >= round(1.25 * sld2, 2)
 
     _, _, sld3, tpd3 = compute_adr_scaled_sl_tp(6500.0, Side.BUY, adr_rupees=140.0)
-    assert round(0.10 * 140.0, 2) <= sld3 <= round(0.14 * 140.0, 2)
-    assert round(0.15 * 140.0, 2) <= tpd3 <= round(0.20 * 140.0, 2)
-    assert tpd3 > sld3
+    assert round(0.20 * 140.0, 2) <= sld3 <= round(0.25 * 140.0, 2)
+    assert round(0.25 * 140.0, 2) <= tpd3 <= round(0.35 * 140.0, 2)
+    assert tpd3 >= round(1.25 * sld3, 2)
     assert sld3 > sld2 > sld1 and tpd3 > tpd2 > tpd1
 
     # 2. Single-trade notional cap Rs.2,50,000 + 3.0x post-tax charges gate
@@ -1273,24 +1285,24 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
         CandleCloseEvent(candle=_candle("MARUTI", Timeframe.M5, 10, 5, 7450.0, 7550.0, 7400.0, 7500.0, vwap=7400.0))
     ) is None
 
-    # Rs.6,500 stock (within Rs.1,000-Rs.7,000 ceiling) fires cleanly with positive-RR 15%-20% TP & 10%-14% SL
+    # Rs.6,500 stock (within Rs.1,000-Rs.7,000 ceiling) fires cleanly with 20%-25% SL & 25%-35% TP
     sig_bajaj = await runner.on_candle_close(
         CandleCloseEvent(candle=_candle("BAJAJHLDNG", Timeframe.M5, 10, 5, 6495.0, 6525.0, 6490.0, 6500.0, vwap=6460.0, atr_14=20.0))
     )
     assert sig_bajaj is not None
-    assert round(0.10 * 140.0, 2) <= sig_bajaj.metadata["adr_sl_dist"] <= round(0.14 * 140.0, 2)
-    assert round(0.15 * 140.0, 2) <= sig_bajaj.metadata["adr_tp_dist"] <= round(0.20 * 140.0, 2)
-    assert sig_bajaj.metadata["adr_tp_dist"] > sig_bajaj.metadata["adr_sl_dist"]
+    assert round(0.20 * 140.0, 2) <= sig_bajaj.metadata["adr_sl_dist"] <= round(0.25 * 140.0, 2)
+    assert round(0.25 * 140.0, 2) <= sig_bajaj.metadata["adr_tp_dist"] <= round(0.35 * 140.0, 2)
+    assert sig_bajaj.metadata["adr_tp_dist"] >= round(1.25 * sig_bajaj.metadata["adr_sl_dist"], 2)
 
-    # Stock >= Rs.1,000 with minimum breathing space ADR = Rs.12.0 (< 70% swing used) fires with >= 3.0 TP & >= 2.0 SL
+    # Stock >= Rs.1,000 with minimum breathing space ADR = Rs.12.0 (< 70% swing used) enforces min floors >= 5.0 SL & >= 6.5 TP
     runner._daily_high_low.pop(("ICICIBANK", _ist(10, 5).date()), None)
     runner.seed_daily_adr("ICICIBANK", 12.0)
     sig_icici = await runner.on_candle_close(
         CandleCloseEvent(candle=_candle("ICICIBANK", Timeframe.M5, 10, 5, 1192.0, 1196.5, 1191.0, 1196.0, vwap=1190.0, atr_14=4.0))
     )
     assert sig_icici is not None
-    assert 2.0 <= round(sig_icici.entry_price - sig_icici.stop_loss, 2) <= 2.2
-    assert round(sig_icici.target_price - sig_icici.entry_price, 2) == 3.0
+    assert round(sig_icici.entry_price - sig_icici.stop_loss, 2) == 5.0
+    assert round(sig_icici.target_price - sig_icici.entry_price, 2) == 6.5
 
     # NIFTY50_SCALP also evaluates Rs.1,000-Rs.7,000 (fires at Rs.6,500 and blocks > Rs.7,000)
     monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
@@ -1305,9 +1317,9 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
     await bus.publish(CandleCloseEvent(candle=_candle("BAJAJHLDNG", Timeframe.M1, 10, 9, 6490.0, 6508.0, 6488.0, 6500.0, vwap=6460.0)))
     assert len(scalper.emitted_signals) == 1
     assert scalper.emitted_signals[0].tradingsymbol == "BAJAJHLDNG"
-    assert round(0.10 * 140.0, 2) <= scalper.emitted_signals[0].metadata["adr_sl_dist"] <= round(0.14 * 140.0, 2)
-    assert round(0.15 * 140.0, 2) <= scalper.emitted_signals[0].metadata["adr_tp_dist"] <= round(0.20 * 140.0, 2)
-    assert scalper.emitted_signals[0].metadata["adr_tp_dist"] > scalper.emitted_signals[0].metadata["adr_sl_dist"]
+    assert round(0.20 * 140.0, 2) <= scalper.emitted_signals[0].metadata["adr_sl_dist"] <= round(0.25 * 140.0, 2)
+    assert round(0.25 * 140.0, 2) <= scalper.emitted_signals[0].metadata["adr_tp_dist"] <= round(0.35 * 140.0, 2)
+    assert scalper.emitted_signals[0].metadata["adr_tp_dist"] >= round(1.25 * scalper.emitted_signals[0].metadata["adr_sl_dist"], 2)
 
     # 4. Atomic 1-position-per-symbol duplicate lock prevents concurrent same-second duplicate orders
     om = OrderManager(event_bus=bus, broker=PaperBroker(event_bus=bus), risk_gatekeeper=gatekeeper)

@@ -481,3 +481,30 @@ async def test_gemini_3_8_flash_model_endpoints(monkeypatch):
     assert len(called_urls) == 1
     assert "gemini-3.8-flash" in called_urls[0]
     assert "gemini-1.5-flash" not in called_urls[0]
+
+
+def test_wider_adr_scaled_sl_tp_breathing_space_and_min_floors():
+    """
+    Verifies wider ADR-scaled SL (20%-25% ADR, hard floor Rs.5.00) and positive-RR TP
+    (25%-35% ADR, hard floor Rs.6.50, TP >= 1.25 * SL) across min_trade_price -> max_trade_price.
+    """
+    from trading_engine.strategy.live_runner import compute_adr_scaled_sl_tp
+
+    # Lower boundary (min_trade_price Rs.1,000): exact 20% SL and 25% TP (or Rs.5.00 / Rs.6.50 floor)
+    _, _, sl_low, tp_low = compute_adr_scaled_sl_tp(settings.min_trade_price, Side.BUY, adr_rupees=25.0)
+    assert sl_low == 5.0
+    assert tp_low == 6.5
+    assert tp_low >= round(1.25 * sl_low, 2)
+
+    # Rs.28 daily mover gets >= Rs.5.00 breathing room instead of tight Rs.2 stop
+    _, _, sl_28, tp_28 = compute_adr_scaled_sl_tp(1300.0, Side.BUY, adr_rupees=28.0)
+    assert 5.0 <= sl_28 <= 7.5
+    assert round(0.20 * 28.0, 2) <= sl_28 <= round(0.25 * 28.0, 2)
+    assert round(0.25 * 28.0, 2) <= tp_28 <= round(0.35 * 28.0, 2)
+    assert tp_28 >= round(1.25 * sl_28, 2)
+
+    # Upper boundary (max_trade_price Rs.7,000): exact 25% SL and 35% TP
+    _, _, sl_high, tp_high = compute_adr_scaled_sl_tp(settings.max_trade_price, Side.SELL, adr_rupees=140.0)
+    assert sl_high == round(0.25 * 140.0, 2)
+    assert tp_high == round(0.35 * 140.0, 2)
+    assert tp_high >= round(1.25 * sl_high, 2)
