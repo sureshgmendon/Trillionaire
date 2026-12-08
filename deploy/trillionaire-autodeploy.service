@@ -1,0 +1,35 @@
+# ==============================================================================
+# TRILLIONAIRE ALGO ENGINE - ZERO-SSH AUTO-DEPLOY SYSTEMD UNIT
+# Polls origin/main every 15s and performs idempotent git pull + docker compose rebuild.
+#
+# Quick Install (one-time on Ubuntu AWS host):
+#   chmod +x ~/Trillionaire/scripts/auto_deploy_watcher.sh
+#   sudo cp ~/Trillionaire/deploy/trillionaire-autodeploy.service /etc/systemd/system/trillionaire-autodeploy.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now trillionaire-autodeploy.service
+# ==============================================================================
+
+[Unit]
+Description=Trillionaire Zero-SSH Instant Auto-Deploy Watcher (15s poll)
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/Trillionaire
+Environment="HOME=/home/ubuntu"
+Environment="TZ=Asia/Kolkata"
+Environment="TRILLIONAIRE_REPO_DIR=/home/ubuntu/Trillionaire"
+Environment="TRILLIONAIRE_AUTODEPLOY_INTERVAL=15"
+ExecStart=/usr/bin/env bash /home/ubuntu/Trillionaire/scripts/auto_deploy_watcher.sh
+Restart=always
+RestartSec=10s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=trillionaire-autodeploy
+
+[Install]
+WantedBy=multi-user.target

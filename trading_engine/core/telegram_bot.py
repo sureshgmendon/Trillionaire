@@ -8,6 +8,7 @@ Provides push notifications to the operator's mobile device and allows remote ki
    strictly authenticating the sender against TELEGRAM_CHAT_ID.
 """
 
+import asyncio
 from datetime import datetime
 from typing import Any, Dict, Optional
 import httpx
@@ -41,6 +42,9 @@ class TelegramNotifier:
         self.engine = engine
         self.bus = event_bus or bus
         self._http_client = http_client
+        self._poll_task: Optional[asyncio.Task] = None
+        self._poll_running: bool = False
+        self._last_update_offset: int = 0
 
         # Wire EventBus listeners
         self._register_subscribers()
@@ -89,6 +93,45 @@ class TelegramNotifier:
                 return False
         except Exception as e:
             logger.error(f"[TELEGRAM NETWORK ERROR] Failed to send message: {e}")
+            return False
+
+    async def send_document(
+        self,
+        filename: str,
+        content: bytes | str,
+        caption: Optional[str] = None,
+    ) -> bool:
+        """
+        Uploads a diagnostic report or text file directly to the authorized Telegram chat.
+        Gracefully bypasses if bot_token or chat_id is unconfigured.
+        """
+        if not self.bot_token or not self.chat_id:
+            logger.debug(f"[TELEGRAM BYPASS] Cannot send document {filename}; credentials not set.")
+            return False
+
+        url = f"https://api.telegram.org/bot{self.bot_token}/sendDocument"
+        doc_bytes = content.encode("utf-8") if isinstance(content, str) else content
+        data: Dict[str, Any] = {"chat_id": self.chat_id}
+        if caption:
+            data["caption"] = caption[:1024]
+            data["parse_mode"] = "HTML"
+        files = {"document": (filename, doc_bytes, "text/plain")}
+
+        try:
+            if self._http_client is not None:
+                resp = await self._http_client.post(url, data=data, files=files, timeout=10.0)
+            else:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.post(url, data=data, files=files)
+
+            if resp.status_code == 200:
+                logger.debug(f"[TELEGRAM DOC SENT] Delivered {filename} to chat {self.chat_id}")
+                return True
+            else:
+                logger.error(f"[TELEGRAM DOC ERROR] API returned {resp.status_code}: {resp.text}")
+                return False
+        except Exception as e:
+            logger.error(f"[TELEGRAM DOC NETWORK ERROR] Failed to send {filename}: {e}")
             return False
 
     async def send_premarket_summary(self, summary: Dict[str, Any]) -> bool:
@@ -216,6 +259,46 @@ class TelegramNotifier:
                 )
             return "\n".join(lines)
 
+        elif cmd in ("/check", "/diag"):
+            if self.engine is None:
+                return "ℹ️ Engine not attached to TelegramNotifier."
+
+            from api_bridge.routes.diagnostics import build_diagnostic_bundle
+
+            payload, report_text = build_diagnostic_bundle(engine=self.engine)
+            eng_info = payload.get("engine", {})
+            rg = payload.get("risk_gatekeeper", {})
+            milestones = eng_info.get("milestones", {})
+            funnel = eng_info.get("funnel_metrics", {})
+
+            ready_count = sum(1 for v in milestones.values() if v)
+            total_milestones = len(milestones)
+            status_emoji = "🟢 RUNNING" if eng_info.get("is_running") else "🔴 STOPPED"
+            kill_str = "🚨 TRIPPED" if rg.get("kill_switch_tripped") else "🟢 CLEAR"
+
+            summary_msg = (
+                f"🩺 <b>Trillionaire Zero-SSH Health Check</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━\n"
+                f"<b>Status:</b> {status_emoji} ({eng_info.get('trading_mode', 'PAPER')})\n"
+                f"<b>Git SHA:</b> <code>{payload.get('git_commit', 'unknown')}</code>\n"
+                f"<b>Readiness:</b> {ready_count}/{total_milestones} milestones\n"
+                f"<b>Funnel:</b> EVAL={funnel.get('candles_evaluated', 0)} | "
+                f"STOCK={funnel.get('passed_stock_rule', 0)} | "
+                f"SECTOR={funnel.get('passed_sector_filter', 0)} | "
+                f"SIG={funnel.get('signals_emitted', 0)}\n"
+                f"<b>Daily MTM:</b> Rs.{rg.get('daily_mtm', 0.0):,.2f} "
+                f"(Realized: Rs.{rg.get('realized_pnl', 0.0):,.2f})\n"
+                f"<b>Open Pos:</b> {rg.get('open_positions_count', 0)} | "
+                f"<b>Kill Switch:</b> {kill_str}\n"
+                f"📎 <i>Attached: {payload['filename']}</i>"
+            )
+            await self.send_document(
+                filename=payload["filename"],
+                content=report_text,
+                caption=f"🩺 Diagnostics | Commit <code>{payload.get('git_commit', 'unknown')}</code>",
+            )
+            return summary_msg
+
         elif cmd == "/kill":
             if self.engine is None:
                 return "❌ Engine not attached; cannot execute emergency kill switch."
@@ -235,8 +318,10 @@ class TelegramNotifier:
                 f"🤖 <b>Trillionaire Bot Command Menu</b>\n"
                 f"━━━━━━━━━━━━━━━━━━━\n"
                 f"/status - Real-time daily MTM and engine health\n"
+                f"/check - Health, funnel &amp; MTM summary + log bundle\n"
+                f"/diag - Alias for /check diagnostic bundle\n"
                 f"/positions - Open positions and live unrealized PnL\n"
-                f"/kill - <b>Emergency kill switch: flatten all & lock</b>"
+                f"/kill - <b>Emergency kill switch: flatten all &amp; lock</b>"
             )
 
     async def process_webhook_update(self, update: Dict[str, Any]) -> Optional[str]:
@@ -252,3 +337,49 @@ class TelegramNotifier:
         reply_text = await self.handle_command(text, sender_id)
         await self.send_message(reply_text)
         return reply_text
+
+    def start_polling(self) -> None:
+        """Starts background Telegram getUpdates long-polling task if credentials are configured."""
+        if self._poll_running or not self.bot_token or not self.chat_id:
+            return
+        self._poll_running = True
+        self._poll_task = asyncio.create_task(self._polling_loop())
+        logger.info("[TELEGRAM BOT] Background long-polling armed (/status, /check, /diag, /positions, /kill).")
+
+    async def stop_polling(self) -> None:
+        """Stops background Telegram long-polling gracefully."""
+        self._poll_running = False
+        if self._poll_task and not self._poll_task.done():
+            self._poll_task.cancel()
+            try:
+                await self._poll_task
+            except asyncio.CancelledError:
+                pass
+        self._poll_task = None
+
+    async def _polling_loop(self) -> None:
+        """Polls Telegram getUpdates so zero-SSH commands work even without webhook registration."""
+        url = f"https://api.telegram.org/bot{self.bot_token}/getUpdates"
+        while self._poll_running:
+            try:
+                params = {"timeout": 20, "offset": self._last_update_offset}
+                async with httpx.AsyncClient(timeout=25.0) as client:
+                    resp = await client.get(url, params=params)
+                if resp.status_code == 409:
+                    logger.info("[TELEGRAM BOT] Webhook active on Telegram (HTTP 409); stopping long-poll loop.")
+                    self._poll_running = False
+                    break
+                if resp.status_code == 200:
+                    data = resp.json()
+                    for upd in data.get("result", []) or []:
+                        upd_id = int(upd.get("update_id", 0))
+                        if upd_id >= self._last_update_offset:
+                            self._last_update_offset = upd_id + 1
+                        await self.process_webhook_update(upd)
+                else:
+                    await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.debug(f"[TELEGRAM POLL] Retrying after error: {exc}")
+                await asyncio.sleep(5.0)

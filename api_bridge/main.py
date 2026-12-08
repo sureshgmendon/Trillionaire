@@ -7,11 +7,14 @@ Coordinates REST telemetry, operator control commands, and live WebSocket broadc
 """
 
 from contextlib import asynccontextmanager
+import os
+from pathlib import Path
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
 from loguru import logger
 
+from api_bridge.routes.diagnostics import router as diagnostics_router, set_telegram_notifier
 from api_bridge.routes.engine_control import router as control_router, set_engine
 from api_bridge.routes.health import router as health_router
 from api_bridge.routes.settings_control import router as settings_router
@@ -20,10 +23,13 @@ from config.settings import settings
 from shared.constants import APP_NAME, APP_VERSION
 from trading_engine.core.engine import TrillionaireEngine
 from trading_engine.core.scheduler import WeekdayMarketScheduler
+from trading_engine.core.telegram_bot import TelegramNotifier
 
 # Engine singleton for API bridge
 _engine_instance: TrillionaireEngine | None = None
 _scheduler_instance: WeekdayMarketScheduler | None = None
+_telegram_instance: TelegramNotifier | None = None
+_log_sink_id: int | None = None
 
 
 def get_scheduler() -> WeekdayMarketScheduler | None:
@@ -34,8 +40,22 @@ def get_scheduler() -> WeekdayMarketScheduler | None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """FastAPI Lifespan: Initializes TrillionaireEngine, starts scheduler, and sets up WebSocket telemetry."""
-    global _engine_instance, _scheduler_instance
+    global _engine_instance, _scheduler_instance, _telegram_instance, _log_sink_id
     logger.info("Initializing Trillionaire API Bridge Lifespan...")
+
+    if os.getenv("PYTEST_CURRENT_TEST") is None and _log_sink_id is None:
+        try:
+            logs_dir = Path(__file__).resolve().parents[1] / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            _log_sink_id = logger.add(
+                str(logs_dir / "trillionaire.log"),
+                rotation="20 MB",
+                retention=5,
+                level="INFO",
+                enqueue=True,
+            )
+        except Exception as log_err:
+            logger.debug(f"File logger sink skipped: {log_err}")
 
     from api_bridge.routes.engine_control import _global_engine
     if _global_engine is not None:
@@ -45,6 +65,19 @@ async def lifespan(app: FastAPI):
         set_engine(_engine_instance)
 
     telemetry_manager.set_engine(_engine_instance)
+
+    # Wire Telegram command/diagnostic bot
+    _telegram_instance = TelegramNotifier(
+        engine=_engine_instance,
+        event_bus=telemetry_manager.bus,
+    )
+    set_telegram_notifier(_telegram_instance)
+    if (
+        os.getenv("PYTEST_CURRENT_TEST") is None
+        and settings.telegram_bot_token
+        and settings.telegram_chat_id
+    ):
+        _telegram_instance.start_polling()
 
     # Initialize and arm automated weekday market scheduler
     _scheduler_instance = WeekdayMarketScheduler(engine=_engine_instance)
@@ -62,10 +95,18 @@ async def lifespan(app: FastAPI):
 
     # Graceful shutdown
     logger.info("Shutting down Trillionaire API Bridge Lifespan...")
+    if _telegram_instance:
+        await _telegram_instance.stop_polling()
     if _scheduler_instance:
         await _scheduler_instance.stop()
     if _engine_instance and _engine_instance.is_running:
         await _engine_instance.stop()
+    if _log_sink_id is not None:
+        try:
+            logger.remove(_log_sink_id)
+        except Exception:
+            pass
+        _log_sink_id = None
 
 
 app = FastAPI(
@@ -93,6 +134,7 @@ app.add_middleware(
 app.include_router(health_router, prefix="/api/v1")
 app.include_router(control_router, prefix="/api/v1")
 app.include_router(settings_router, prefix="/api/v1")
+app.include_router(diagnostics_router, prefix="/api/v1")
 
 
 @app.get("/callback")
