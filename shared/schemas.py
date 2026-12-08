@@ -173,10 +173,15 @@ class Order(StrictBaseModel):
     target_price: Optional[float] = Field(default=None, gt=0, description="Planned target level")
     is_exit: bool = Field(default=False, description="Whether order is an exit leg")
     strategy_name: Optional[str] = Field(default=None, description="Originating strategy identifier (e.g., NIFTY50_SCALP)")
+    confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0, description="Signal confidence score [0, 1]")
+    confidence_breakdown: Optional[Dict[str, Any]] = Field(default=None, description="5-factor conviction score breakdown")
     parent_order_id: Optional[str] = Field(default=None, description="Parent entry order ID for OCO / exit leg pairing")
     trade_group_id: Optional[str] = Field(default=None, description="Round-trip trade group ID linking Entry + SL/TP + Exit legs")
     client_order_tag: Optional[str] = Field(default=None, description="Unique client idempotency tag")
     created_at_ist: datetime = Field(..., description="Creation timestamp in IST")
+    executed_at_ist: Optional[datetime] = Field(default=None, description="Actual execution fill timestamp in IST")
+    cancelled_at_ist: Optional[datetime] = Field(default=None, description="Actual cancellation timestamp in IST")
+    updated_at_ist: Optional[datetime] = Field(default=None, description="Last lifecycle status transition timestamp in IST")
 
     @field_validator("created_at_ist", mode="before")
     @classmethod
@@ -185,6 +190,23 @@ class Order(StrictBaseModel):
         if dt is None:
             raise ValueError("created_at_ist is required")
         return dt
+
+    @field_validator("executed_at_ist", "cancelled_at_ist", "updated_at_ist", mode="before")
+    @classmethod
+    def validate_optional_ist_timestamps(cls, v: datetime | str | None) -> datetime | None:
+        return _ensure_ist_datetime(v)
+
+    @property
+    def executed_at(self) -> Optional[datetime]:
+        return self.executed_at_ist
+
+    @property
+    def cancelled_at(self) -> Optional[datetime]:
+        return self.cancelled_at_ist
+
+    @property
+    def updated_at(self) -> Optional[datetime]:
+        return self.updated_at_ist
 
 
 class Position(StrictBaseModel):
@@ -208,6 +230,8 @@ class Position(StrictBaseModel):
     strategy_name: Optional[str] = Field(default=None, description="Originating strategy identifier (e.g., NIFTY50_SCALP)")
     sl_order_id: Optional[str] = Field(default=None, description="Paired OCO SL exit order ID")
     tp_order_id: Optional[str] = Field(default=None, description="Paired OCO Target exit order ID")
+    confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0, description="Signal confidence score [0, 1]")
+    confidence_breakdown: Optional[Dict[str, Any]] = Field(default=None, description="5-factor conviction score breakdown")
 
     @field_validator("entry_time", mode="before")
     @classmethod
@@ -230,6 +254,8 @@ class ClosedTrade(StrictBaseModel):
     pnl_pct: float = Field(..., description="Return percentage")
     exit_reason: str = Field(..., description="TARGET_HIT, SL_HIT, FLATTEN_ALL, MANUAL_EXIT, or EOD_SQUARE_OFF")
     strategy_name: Optional[str] = Field(default=None, description="Originating strategy identifier (e.g., NIFTY50_SCALP)")
+    confidence: Optional[float] = Field(default=None, ge=0.0, le=1.0, description="Signal confidence score [0, 1]")
+    confidence_breakdown: Optional[Dict[str, Any]] = Field(default=None, description="5-factor conviction score breakdown")
     is_partial: bool = Field(default=False, description="True if closed record represents a 50% partial profit booking leg")
     entry_time: datetime = Field(..., description="Entry execution timestamp in IST")
     exit_time: datetime = Field(..., description="Exit execution timestamp in IST")

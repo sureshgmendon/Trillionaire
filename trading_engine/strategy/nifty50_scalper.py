@@ -32,6 +32,7 @@ from trading_engine.core.event_bus import (
     TickEvent,
     bus,
 )
+from trading_engine.strategy.confidence import compute_trade_confidence
 from trading_engine.strategy.live_runner import compute_adr_scaled_sl_tp
 
 SCALP_STRATEGY_NAME = "NIFTY50_SCALP"
@@ -166,6 +167,7 @@ class Nifty50Scalper:
         self._m5_history: Dict[str, Deque[Candle]] = {}
         self._m1_ema20: Dict[str, float] = {}
         self._m1_ema20_prev: Dict[str, float] = {}
+        self._m1_ema20_history: Dict[str, Deque[float]] = {}
         self._opening_bars: Dict[Tuple[str, date], List[int]] = {}
         self._resampled_closes: Dict[Tuple[str, int], Deque[float]] = {}
         self._completed_m5_closes: Dict[str, Deque[float]] = {}
@@ -611,17 +613,42 @@ class Nifty50Scalper:
         )
 
         parent_idx = NIFTY_INDEX_SYMBOL
+        idx_candle: Optional[Candle] = None
         if self.strategy_runner is not None:
             prof = getattr(self.strategy_runner, "profiles", {}).get(sym)
             if prof is not None and getattr(prof, "parent_index", None):
                 parent_idx = prof.parent_index
+            idx_candle = getattr(self.strategy_runner, "_latest_candles", {}).get((parent_idx, Timeframe.M5))
+        if idx_candle is None:
+            idx_candle = self._latest_candles.get((parent_idx, Timeframe.M5))
+
+        sector_aligned: Optional[bool] = None
+        if idx_candle is not None:
+            idx_ref = float(idx_candle.vwap) if getattr(idx_candle, "vwap", None) else float(idx_candle.open)
+            if idx_ref > 0:
+                sector_aligned = (idx_candle.close >= idx_ref) if side == Side.BUY else (idx_candle.close <= idx_ref)
 
         cpr_bounds = self._resolve_cpr_bounds(sym)
+        conf_res = compute_trade_confidence(
+            side=side,
+            ltp=entry,
+            ema20_history=self._m1_ema20_history.get(sym),
+            ema20_curr=self._m1_ema20.get(sym),
+            ema20_prev=self._m1_ema20_prev.get(sym),
+            cpr_bc=cpr_bounds[0] if cpr_bounds is not None else None,
+            cpr_tc=cpr_bounds[1] if cpr_bounds is not None else None,
+            ema200=getattr(candle, "ema_200", None),
+            rvol=getattr(candle, "rvol", None),
+            sector_aligned=sector_aligned,
+        )
         metadata: Dict[str, Any] = {
             "strategy": SCALP_STRATEGY_NAME,
             "adr_rupees": daily_adr_rs,
             "adr_sl_dist": sl_dist,
             "adr_tp_dist": tp_dist,
+            "confidence_pct": conf_res.score_pct,
+            "confidence_tier": conf_res.tier,
+            "confidence_breakdown": conf_res.breakdown,
         }
         if cpr_bounds is not None:
             metadata["cpr_bc"] = cpr_bounds[0]
@@ -635,7 +662,7 @@ class Nifty50Scalper:
             entry_price=entry,
             stop_loss=stop_loss,
             target_price=target_price,
-            confidence=0.84,
+            confidence=conf_res.confidence,
             strategy_name=SCALP_STRATEGY_NAME,
             generated_at_ist=bar_ts,
             metadata=metadata,
@@ -794,10 +821,10 @@ class Nifty50Scalper:
 
         candidate_side = Side.BUY if two_green else Side.SELL
 
-        # 1. Higher-Timeframe MACD alignment across 4H, 2H, 1H, and 30m
+        # 1. Higher-Timeframe MACD agreement: strictly require 1H and 30m alignment (without 2H/4H blockers)
         missing_tf: List[str] = []
         mixed_tf: List[str] = []
-        for interval_min, tf_label in ((240, "4H"), (120, "2H"), (60, "1H"), (30, "30m")):
+        for interval_min, tf_label in ((60, "1H"), (30, "30m")):
             closes = self._resampled_closes.get((sym, interval_min))
             if not closes or len(closes) < 2:
                 missing_tf.append(tf_label)
@@ -813,24 +840,23 @@ class Nifty50Scalper:
         if mixed_tf:
             return None, f"{'/'.join(mixed_tf)} MACD mixed"
 
-        # 2. Confirming COMPLETED 5-minute (M5) MACD crossover (never mid-candle flickers)
+        # 2. Completed M5 MACD confirmation: accept already-rising/aligned M5 MACD wave OR completed M5 crossover
         m5_completed = self._completed_m5_closes.get(sym)
         if not m5_completed or len(m5_completed) < 2:
-            return None, "Waiting for completed M5 bars for MACD crossover"
+            return None, "Waiting for completed M5 bars for MACD wave"
         m5_snap = compute_macd(list(m5_completed))
         cross_rec = self._m5_crossover_side.get(sym)
-        if cross_rec is None:
-            return None, "Waiting for completed M5 MACD crossover"
-        if cross_rec[0] != candidate_side:
-            return None, f"M5 MACD crossover opposes {candidate_side.value} bias"
-        if (bar_ts - cross_rec[1]).total_seconds() > 600:
-            return None, "M5 MACD crossover expired (> 10m); awaiting fresh M5 cross"
+        if candidate_side == Side.BUY:
+            wave_rising = m5_snap.macd > m5_snap.signal and m5_snap.macd > m5_snap.prev_macd
+            recent_cross = cross_rec is not None and cross_rec[0] == Side.BUY and (bar_ts - cross_rec[1]).total_seconds() <= 600 and m5_snap.macd > m5_snap.signal
+            confirmed = m5_snap.crossed_bullish or wave_rising or recent_cross
+        else:
+            wave_falling = m5_snap.macd < m5_snap.signal and m5_snap.macd < m5_snap.prev_macd
+            recent_cross = cross_rec is not None and cross_rec[0] == Side.SELL and (bar_ts - cross_rec[1]).total_seconds() <= 600 and m5_snap.macd < m5_snap.signal
+            confirmed = m5_snap.crossed_bearish or wave_falling or recent_cross
 
-        confirmed = (m5_snap.crossed_bullish or m5_snap.macd > m5_snap.signal) if candidate_side == Side.BUY else (
-            m5_snap.crossed_bearish or m5_snap.macd < m5_snap.signal
-        )
         if not confirmed:
-            return None, f"Completed M5 MACD not aligned with {candidate_side.value}"
+            return None, f"Waiting for completed M5 MACD crossover or rising wave ({candidate_side.value})"
 
         m5_hist = self._m5_history.get(sym)
         if m5_hist:
@@ -840,7 +866,7 @@ class Nifty50Scalper:
             if candidate_side == Side.SELL and last_m5.close > last_m5.open:
                 return None, "Completed M5 candle body bullish; awaiting bearish M5 confirmation"
 
-        return candidate_side, f"Passed MTF MACD + 2-candle rule ({candidate_side.value} | 4H/2H/1H/30m + M5 aligned)"
+        return candidate_side, f"Passed MTF MACD + 2-candle rule ({candidate_side.value} | 1H/30m + M5 wave aligned)"
 
     def _increment_funnel_counter(self, key: str) -> None:
         if self.strategy_runner is not None and hasattr(self.strategy_runner, "funnel_metrics"):
@@ -905,8 +931,10 @@ class Nifty50Scalper:
         else:
             self._m1_ema20_prev[sym] = candle.close
             ema_val = candle.close
-        self._m1_ema20[sym] = round(ema_val, 4)
-        return self._m1_ema20[sym]
+        rounded = round(ema_val, 4)
+        self._m1_ema20[sym] = rounded
+        self._m1_ema20_history.setdefault(sym, deque(maxlen=20)).append(rounded)
+        return rounded
 
     def _get_latest_price(self, sym: str, fallback_close: float) -> float:
         tick = self._latest_ticks.get(sym)

@@ -195,7 +195,12 @@ def _sort_executed_orders_stock_first(orders: Iterable[Any]) -> List[Dict[str, A
         status = str(d.get("status") or "").upper()
         if status not in ("FILLED", "COMPLETE", "CANCELLED", "REJECTED"):
             continue
-        ts_iso = str(d.get("created_at_ist") or "")
+        if status == "CANCELLED":
+            ts_iso = str(d.get("cancelled_at_ist") or d.get("updated_at_ist") or d.get("created_at_ist") or "")
+        elif d.get("is_exit") and status in ("FILLED", "COMPLETE"):
+            ts_iso = str(d.get("executed_at_ist") or d.get("updated_at_ist") or d.get("created_at_ist") or "")
+        else:
+            ts_iso = str(d.get("executed_at_ist") or d.get("created_at_ist") or "")
         d_str, t_str = _format_ist_time(ts_iso)
         d["_sort_date"] = d.get("date_ist") or d_str
         d["_sort_time"] = d.get("time_ist") or t_str

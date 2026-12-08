@@ -241,8 +241,8 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 select-none">
-      <div className="bg-cockpit-card border border-cockpit-borderBright rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl shadow-cockpit-blue/10 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-x-0 bottom-0 top-[var(--top-bar-height,62px)] z-50 bg-black/80 backdrop-blur-md flex items-start sm:items-center justify-center p-4 pt-6 overflow-y-auto select-none">
+      <div className="bg-cockpit-card border border-cockpit-borderBright rounded-xl max-w-2xl w-full max-h-[calc(100vh-var(--top-bar-height,62px)-2.5rem)] flex flex-col shadow-2xl shadow-cockpit-blue/10 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="h-14 px-6 border-b border-cockpit-border flex items-center justify-between bg-cockpit-surface/80">
           <div className="flex items-center space-x-2.5">

@@ -87,6 +87,13 @@ class PaperBroker:
 
         if order.order_type == OrderType.LIMIT and order.limit_price is not None:
             if tick is not None:
+                tick_ts = tick.timestamp_ist if tick.timestamp_ist.tzinfo else tick.timestamp_ist.replace(tzinfo=IST_TZ)
+                created_ts = (
+                    (order.created_at_ist if order.created_at_ist.tzinfo else order.created_at_ist.replace(tzinfo=IST_TZ))
+                    if order.created_at_ist is not None
+                    else tick_ts
+                )
+                fill_dt = max(tick_ts, created_ts)
                 # Check marketability against latest tick
                 if order.side == Side.BUY and order.limit_price >= tick.ltp:
                     sim_price = round(tick.ltp * (1.0 + self.slippage_rate), 2)
@@ -94,7 +101,7 @@ class PaperBroker:
                     err = self._is_price_sane(order.tradingsymbol, fill_price)
                     if err:
                         return await self._reject_order(order, err)
-                    return await self._execute_fill(order, fill_price, tick.timestamp_ist)
+                    return await self._execute_fill(order, fill_price, fill_dt)
 
                 elif order.side == Side.SELL and order.limit_price <= tick.ltp:
                     sim_price = round(tick.ltp * (1.0 - self.slippage_rate), 2)
@@ -102,7 +109,7 @@ class PaperBroker:
                     err = self._is_price_sane(order.tradingsymbol, fill_price)
                     if err:
                         return await self._reject_order(order, err)
-                    return await self._execute_fill(order, fill_price, tick.timestamp_ist)
+                    return await self._execute_fill(order, fill_price, fill_dt)
             else:
                 # Keep resting TP OCO child orders OPEN waiting for price to reach target;
                 # execute immediate marketable LIMIT entry/manual-exit orders when no tick is cached.
@@ -165,7 +172,10 @@ class PaperBroker:
             OrderStatus.TRIGGER_PENDING,
             OrderStatus.PENDING_NEW,
         ):
+            cancel_ist = datetime.now(IST_TZ)
             order.status = OrderStatus.CANCELLED
+            order.cancelled_at_ist = cancel_ist
+            order.updated_at_ist = cancel_ist
             logger.info(f"[PAPER BROKER] Order cancelled: {order_id} ({order.tradingsymbol})")
             await self.bus.publish(OrderUpdateEvent(order=order))
             return order
@@ -201,6 +211,7 @@ class PaperBroker:
 
         self.orders[order_id] = order
         self.open_orders[order_id] = order
+        order.updated_at_ist = datetime.now(IST_TZ)
         logger.info(
             f"[PAPER BROKER] Order modified: {order_id} ({order.tradingsymbol}) -> "
             f"Trig={order.trigger_price}, Lim={order.limit_price}, Qty={order.quantity}"
@@ -212,6 +223,7 @@ class PaperBroker:
         """Marks order REJECTED and broadcasts OrderUpdateEvent + RiskAlertEvent."""
         order.status = OrderStatus.REJECTED
         order.rejection_reason = reason
+        order.updated_at_ist = datetime.now(IST_TZ)
         logger.error(f"[PAPER BROKER REJECTED] {order.tradingsymbol}: {reason}")
         await self.bus.publish(OrderUpdateEvent(order=order))
         await self.bus.publish(
@@ -228,6 +240,9 @@ class PaperBroker:
         order.status = OrderStatus.FILLED
         order.filled_quantity = order.quantity
         order.average_fill_price = fill_price
+        fill_ist = fill_time if fill_time.tzinfo else fill_time.replace(tzinfo=IST_TZ)
+        order.executed_at_ist = fill_ist
+        order.updated_at_ist = fill_ist
 
         logger.info(
             f"[PAPER BROKER FILL] {order.tradingsymbol} {order.side.value} x {order.quantity} "

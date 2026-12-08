@@ -251,7 +251,7 @@ async def test_partial_booking_50_pct_at_1r_on_short_and_long(monkeypatch):
         entry_price=3800.0,
         stop_loss=3820.0,   # R = 20
         target_price=3740.0,
-        confidence=0.90,
+        confidence=0.72,    # STD conviction (<80%) enables +1R 50% partial profit booking
         strategy_name="TrendMomentumStrategy",
         generated_at_ist=t0,
     )

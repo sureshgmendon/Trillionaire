@@ -133,6 +133,8 @@ class OrderManager:
         self._entry_times: Dict[str, datetime] = {}
         self._entry_order_ids: Dict[str, str] = {}
         self._entry_strategies: Dict[str, str] = {}
+        self._entry_confidence: Dict[str, Optional[float]] = {}
+        self._entry_confidence_breakdown: Dict[str, Optional[Dict[str, Any]]] = {}
 
         # Wire up risk gatekeeper flatten handler
         if self.risk_gatekeeper is not None:
@@ -436,6 +438,7 @@ class OrderManager:
                 order_id = str(uuid.uuid4())
                 client_tag = f"tril_{order_id[:12]}"
 
+                conf_breakdown = signal.metadata.get("confidence_breakdown") if isinstance(signal.metadata, dict) else None
                 order = Order(
                     order_id=order_id,
                     signal_id=signal.signal_id,
@@ -448,12 +451,16 @@ class OrderManager:
                     sl_price=signal.stop_loss,
                     target_price=signal.target_price,
                     strategy_name=signal.strategy_name,
+                    confidence=signal.confidence,
+                    confidence_breakdown=conf_breakdown,
                     trade_group_id=order_id,
                     client_order_tag=client_tag,
                     status=OrderStatus.PENDING_NEW,
                     created_at_ist=now_ist,
                 )
                 self._entry_strategies[sym] = signal.strategy_name
+                self._entry_confidence[sym] = signal.confidence
+                self._entry_confidence_breakdown[sym] = conf_breakdown
 
                 # 3. Price Sanity Check (>5% deviation vs live symbol tick LTP)
                 sanity_err = self._validate_price_sanity(sym, limit_price)
@@ -516,6 +523,9 @@ class OrderManager:
             sl_price=pos.stop_loss,
             target_price=pos.target_price,
             is_exit=True,
+            strategy_name=pos.strategy_name,
+            confidence=pos.confidence,
+            confidence_breakdown=pos.confidence_breakdown,
             parent_order_id=pos.entry_order_id,
             trade_group_id=pos.entry_order_id,
             exit_reason="SL_HIT",
@@ -537,6 +547,9 @@ class OrderManager:
             sl_price=pos.stop_loss,
             target_price=pos.target_price,
             is_exit=True,
+            strategy_name=pos.strategy_name,
+            confidence=pos.confidence,
+            confidence_breakdown=pos.confidence_breakdown,
             parent_order_id=pos.entry_order_id,
             trade_group_id=pos.entry_order_id,
             exit_reason="TARGET_HIT",
@@ -706,15 +719,13 @@ class OrderManager:
                 continue
             try:
                 res = await self.broker.cancel_order(oid)
-                if res is not None:
-                    ord_obj.status = OrderStatus.CANCELLED
-                    self._persist_order_to_redis(ord_obj)
-                    cancelled.append(ord_obj)
-                else:
-                    ord_obj.status = OrderStatus.CANCELLED
-                    self._persist_order_to_redis(ord_obj)
-                    cancelled.append(ord_obj)
-                logger.info(f"[OCO CANCELLED] Paired exit leg {oid} cancelled for {symbol}")
+                cancel_ts = getattr(res, "cancelled_at_ist", None) or getattr(ord_obj, "cancelled_at_ist", None) or datetime.now(IST_TZ)
+                ord_obj.status = OrderStatus.CANCELLED
+                ord_obj.cancelled_at_ist = cancel_ts
+                ord_obj.updated_at_ist = cancel_ts
+                self._persist_order_to_redis(ord_obj)
+                cancelled.append(ord_obj)
+                logger.info(f"[OCO CANCELLED] Paired exit leg {oid} cancelled for {symbol} @ {cancel_ts.strftime('%H:%M:%S')}")
             except Exception as e:
                 logger.error(f"[OCO CANCEL ERROR] Failed cancelling exit leg {oid} for {symbol}: {e}")
 
@@ -764,7 +775,7 @@ class OrderManager:
             reason, breakeven_advanced=self._breakeven_advanced.get(symbol, False)
         )
 
-        now_ist = datetime.now(IST_TZ)
+        now_ist = (tick.timestamp_ist if tick is not None else None) or datetime.now(IST_TZ)
         exit_oid = str(uuid.uuid4())
         exit_order = Order(
             order_id=exit_oid,
@@ -778,6 +789,9 @@ class OrderManager:
             sl_price=pos.stop_loss,
             target_price=pos.target_price,
             is_exit=True,
+            strategy_name=pos.strategy_name,
+            confidence=pos.confidence,
+            confidence_breakdown=pos.confidence_breakdown,
             parent_order_id=pos.entry_order_id,
             trade_group_id=pos.entry_order_id,
             client_order_tag=f"ex_{exit_oid[:12]}",
@@ -814,29 +828,43 @@ class OrderManager:
         logger.warning(f"[FLATTEN ALL] Triggered: {reason} on {len(self.open_positions)} active positions")
         flatten_orders: List[Order] = []
 
-        # 1. Cancel ALL open / trigger pending orders first so zero orphan legs remain
+        is_profit_lock_flatten = "PROFIT_LOCK" in reason.upper()
+        exempt_syms = {
+            sym
+            for sym, p in self.open_positions.items()
+            if is_profit_lock_flatten and p.confidence is not None and p.confidence >= 0.80
+        }
+
+        # 1. Cancel open / trigger pending orders for non-exempt symbols so zero orphan legs remain
         pending_statuses = {OrderStatus.OPEN, OrderStatus.TRIGGER_PENDING, OrderStatus.PENDING_NEW}
         all_pending_syms = {
             ord_obj.tradingsymbol
             for ord_obj in self.orders.values()
-            if ord_obj.status in pending_statuses
+            if ord_obj.status in pending_statuses and ord_obj.tradingsymbol not in exempt_syms
         }
-        for sym in all_pending_syms | set(self._oco_legs.keys()):
+        for sym in (all_pending_syms | set(self._oco_legs.keys())) - exempt_syms:
             await self.cancel_pending_exit_orders(sym)
 
-        # Also cancel any remaining non-exit pending orders
+        # Also cancel any remaining non-exit pending orders (except exempt HIGH-confidence symbols)
         for oid, ord_obj in list(self.orders.items()):
-            if ord_obj.status in pending_statuses:
+            if ord_obj.status in pending_statuses and ord_obj.tradingsymbol not in exempt_syms:
                 try:
                     await self.broker.cancel_order(oid)
+                    cancel_ts = datetime.now(IST_TZ)
                     ord_obj.status = OrderStatus.CANCELLED
+                    ord_obj.cancelled_at_ist = ord_obj.cancelled_at_ist or cancel_ts
+                    ord_obj.updated_at_ist = cancel_ts
                     self._persist_order_to_redis(ord_obj)
                 except Exception as e:
                     logger.debug(f"[FLATTEN ALL] Cancel pending order {oid}: {e}")
 
-        # 2. Square off all active positions at current LTP
+        # 2. Square off non-exempt active positions at current LTP
         norm_reason = normalize_exit_reason(reason) if ("1510" in reason.upper() or "EOD" in reason.upper() or "SQUARE_OFF" in reason.upper()) else "FLATTEN_ALL"
-        symbols_to_flatten = list(self.open_positions.keys())
+        symbols_to_flatten = [
+            sym
+            for sym in list(self.open_positions.keys())
+            if sym not in exempt_syms
+        ]
         for sym in symbols_to_flatten:
             try:
                 tick = self._latest_ticks.get(sym)
@@ -869,6 +897,9 @@ class OrderManager:
         sym = order.tradingsymbol
 
         if order.status == OrderStatus.FILLED:
+            exec_ts = order.executed_at_ist or datetime.now(IST_TZ)
+            order.executed_at_ist = exec_ts
+            order.updated_at_ist = exec_ts
             fill_price = float(order.average_fill_price or order.limit_price or 0.0)
 
             # Enforce fill price sanity guard (>5% deviation check)
@@ -909,6 +940,8 @@ class OrderManager:
                     entry_time=entry_ts,
                     entry_order_id=order.order_id,
                     strategy_name=order.strategy_name or self._entry_strategies.get(sym),
+                    confidence=order.confidence if order.confidence is not None else self._entry_confidence.get(sym),
+                    confidence_breakdown=order.confidence_breakdown or self._entry_confidence_breakdown.get(sym),
                 )
                 self.open_positions[sym] = pos
                 if self.risk_gatekeeper is not None:
@@ -975,7 +1008,7 @@ class OrderManager:
                     if order.trade_group_id is None and pos.entry_order_id:
                         order.trade_group_id = pos.entry_order_id
 
-                    exit_ts = datetime.now(IST_TZ)
+                    exit_ts = order.executed_at_ist or datetime.now(IST_TZ)
                     entry_ts = pos.entry_time or self._entry_times.get(sym) or order.created_at_ist or exit_ts
 
                     resolved_strategy = (
@@ -983,6 +1016,8 @@ class OrderManager:
                         or order.strategy_name
                         or self._entry_strategies.get(sym)
                     )
+                    resolved_conf = pos.confidence if pos.confidence is not None else order.confidence
+                    resolved_breakdown = pos.confidence_breakdown or order.confidence_breakdown
                     # Capture IMMUTABLE snapshot BEFORE modifying/deleting open position (preserving original initial_sl_price)
                     original_sl = pos.initial_sl_price or self._initial_sl.get(sym) or pos.stop_loss
                     closed_record = ClosedTrade(
@@ -999,6 +1034,8 @@ class OrderManager:
                         pnl_pct=pnl_pct,
                         exit_reason=norm_exit_reason,
                         strategy_name=resolved_strategy,
+                        confidence=resolved_conf,
+                        confidence_breakdown=resolved_breakdown,
                         is_partial=is_partial_leg,
                         entry_time=entry_ts,
                         exit_time=exit_ts,
@@ -1071,6 +1108,12 @@ class OrderManager:
 
         elif order.status in (OrderStatus.CANCELLED, OrderStatus.REJECTED):
             self._exiting_symbols.discard(sym)
+            ts_now = datetime.now(IST_TZ)
+            if order.status == OrderStatus.CANCELLED and order.cancelled_at_ist is None:
+                order.cancelled_at_ist = ts_now
+            if order.updated_at_ist is None:
+                order.updated_at_ist = order.cancelled_at_ist or ts_now
+            self._persist_order_to_redis(order)
             self._notify_state_change()
             logger.warning(f"[STATE MACHINE] Order {order.order_id} ({sym}) reached {order.status.value}")
 
@@ -1105,6 +1148,9 @@ class OrderManager:
             sl_price=pos.stop_loss,
             target_price=pos.target_price,
             is_exit=True,
+            strategy_name=pos.strategy_name,
+            confidence=pos.confidence,
+            confidence_breakdown=pos.confidence_breakdown,
             parent_order_id=pos.entry_order_id,
             trade_group_id=pos.entry_order_id,
             client_order_tag=f"pb_{oid[:12]}",
@@ -1280,6 +1326,9 @@ class OrderManager:
             if is_long
             else tick.ltp <= (pos.average_entry_price - initial_r)
         )
+        # HIGH confidence (80%-100%) lets 100% of shares ride to Target (no +1R 50% partial booking);
+        # STD confidence (50%-79%) keeps 50% partial profit booking at +1R, while breakeven trail protects all non-scalps.
+        is_high_confidence = pos.confidence is not None and float(pos.confidence) >= 0.80
         if hit_1r and pos.strategy_name != "NIFTY50_SCALP":
             if not self._breakeven_advanced.get(sym, False):
                 if (pos.stop_loss < pos.average_entry_price) if is_long else (pos.stop_loss > pos.average_entry_price):
@@ -1298,6 +1347,7 @@ class OrderManager:
                     if self._explicit_enable_partial_booking is not None
                     else getattr(settings, "enable_partial_booking", True)
                 )
+                and not is_high_confidence
                 and not pos.partial_booked
                 and pos.quantity >= 2
             ):

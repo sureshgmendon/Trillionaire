@@ -1592,3 +1592,211 @@ async def test_daily_swing_exhaustion_70_pct_guard_and_metrics(monkeypatch, tmp_
     assert sw["today_range"] == 42.0
     assert sw["swing_used_pct"] == 84.0
 
+
+@pytest.mark.asyncio
+async def test_quick_scalp_0918_30m_1h_only_and_rising_m5_wave() -> None:
+    """
+    Quick Scalp Entry Fix:
+    - Starts at 09:18 IST once the first 3 1-minute candles (09:15-09:17) settle unanimously.
+    - Requires ONLY 30m + 1H MACD agreement (no 2H or 4H history needed).
+    - Accepts an already-rising M5 MACD wave (macd > signal and macd > prev_macd)
+      even when no brand-new M5 crossover fired on that exact tick.
+    """
+    from trading_engine.strategy.live_runner import LiveStrategyRunner
+
+    bus = EventBus()
+    profile = StockProfile(
+        tradingsymbol="RELIANCE",
+        instrument_token=738561,
+        parent_index="NIFTY ENERGY",
+        index_token=260105,
+        cluster_regime=ClusterRegime.TREND_MOMENTUM,
+        beta_5y=1.1,
+        adr_pct=2.2,
+        min_rvol_threshold=1.2,
+        atr_multiplier_sl=1.5,
+        atr_multiplier_tp=2.5,
+        oos_sharpe=1.5,
+        oos_profit_factor=1.6,
+        is_active=True,
+    )
+    runner = LiveStrategyRunner(event_bus=bus, profiles={"RELIANCE": profile})
+    scalper = Nifty50Scalper(event_bus=bus, strategy_runner=runner)
+    scalper.seed_daily_adr("RELIANCE", 45.0)
+    scalper.seed_cpr("RELIANCE", 2992.0, 2998.0)
+
+    # Seed ONLY 30m and 1H bullish MACD closes (omit 2H=120 and 4H=240 completely)
+    scalper.seed_timeframe_closes("RELIANCE", 60, [2900.0 + i * 2.5 for i in range(45)])
+    scalper.seed_timeframe_closes("RELIANCE", 30, [2920.0 + i * 2.2 for i in range(45)])
+
+    # Seed an already-rising M5 MACD wave (no fresh crossover flag in _m5_crossover_side)
+    m5_closes = [2950.0 + i * 1.5 for i in range(45)]
+    for i, px in enumerate(m5_closes):
+        ts = datetime(2026, 6, 15, 9, 15, 0, tzinfo=IST_TZ) - timedelta(minutes=5 * (len(m5_closes) - i))
+        scalper._append_direct_tf_close("RELIANCE", 5, px, ts)
+    scalper._m5_crossover_side.clear()
+
+    signals: List[Signal] = []
+    bus.subscribe(SignalEvent, lambda ev: signals.append(ev.signal))
+
+    # First 3 morning M1 candles (09:15, 09:16, 09:17) all green -> unlocks 09:18 evaluation
+    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 9, 15, 3000.0, 3005.0, 2999.0, 3004.0)))
+    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 9, 16, 3004.0, 3010.0, 3003.0, 3009.0)))
+    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 9, 17, 3009.0, 3015.0, 3008.0, 3014.0)))
+    # At 09:18 IST, emit green M1 bar (2+ consecutive matching M1 candles) -> fires BUY without fresh M5 crossover
+    await bus.publish(CandleCloseEvent(candle=_candle("RELIANCE", Timeframe.M1, 9, 18, 3014.0, 3022.0, 3013.0, 3020.0)))
+
+    assert len(signals) == 1
+    sig = signals[0]
+    assert sig.side == Side.BUY
+    assert sig.strategy_name == "NIFTY50_SCALP"
+    assert 0.50 <= sig.confidence <= 1.0
+    assert "confidence_breakdown" in sig.metadata
+    assert sig.metadata["confidence_breakdown"]["base"] == 50
+
+
+def test_five_factor_confidence_scoring_50_to_100() -> None:
+    """
+    5-Factor Confidence Engine:
+    - Base (50%) + EMA20 Slope (+15/+8/0) + EMA20 vs CPR (+10/+5/0, NO 3-bar cap)
+      + EMA200 (+10) + CPR Width (+10/+5/0) + Volume & Sector (+3/+2).
+    """
+    from trading_engine.strategy.confidence import compute_trade_confidence
+
+    # Perfect 100% BUY setup: steep EMA20 slope (>0.12%/bar), EMA20 past CPR TC,
+    # above EMA200, narrow CPR (<0.25% LTP), RVOL >= 1.3, aligned sector
+    high_res = compute_trade_confidence(
+        side=Side.BUY,
+        ltp=3050.0,
+        ema20_history=[3010.0, 3015.0, 3020.0, 3025.0],
+        ema20_curr=3025.0,
+        cpr_bc=2998.0,
+        cpr_tc=3002.0,  # width = 4.0 / 3050 = 0.13% (<0.25% -> +10)
+        ema200=2950.0,
+        rvol=1.6,
+        sector_aligned=True,
+    )
+    assert high_res.score_pct == 100
+    assert high_res.tier == "HIGH"
+    assert high_res.confidence == 1.0
+    assert high_res.breakdown == {
+        "base": 50,
+        "ema20_slope": 15,
+        "ema20_cpr": 10,
+        "ema200_align": 10,
+        "cpr_width": 10,
+        "volume_sector": 5,
+        "total": 100,
+        "tier": "HIGH",
+    }
+
+    # Lower STD setup (63%): gentle EMA slope (+8), wide CPR (>0.50% -> 0), no EMA200 align (0), low RVOL + unaligned sector (0)
+    std_res = compute_trade_confidence(
+        side=Side.BUY,
+        ltp=3000.0,
+        ema20_history=[2990.0, 2991.0, 2992.0, 2993.0],  # +0.033%/bar -> +8
+        ema20_curr=2993.0,
+        cpr_bc=2990.0,
+        cpr_tc=3010.0,  # width 0.67% -> 0; ema20 inside CPR with gentle slope -> +5
+        ema200=3050.0,  # price below EMA200 -> 0
+        rvol=0.9,
+        sector_aligned=False,
+    )
+    assert std_res.score_pct == 63
+    assert std_res.tier == "STD"
+    assert std_res.confidence == 0.63
+
+
+@pytest.mark.asyncio
+async def test_confidence_exit_scaling_and_real_exit_cancel_timestamps(monkeypatch) -> None:
+    """
+    Verifies:
+    - HIGH conviction (>=80%) skips +1R 50% partial booking and is exempted from
+      PROFIT_LOCK_FLOOR_REACHED flattening (hard SL remains active).
+    - STD conviction (50%-79%) still executes 50% partial booking at +1R.
+    - OrderManager & PaperBroker record distinct executed_at_ist / cancelled_at_ist
+      timestamps on TP/SL fills and OCO cancellations, matching ClosedTrade.exit_time.
+    """
+    from shared.enums import OrderType
+    from trading_engine.execution.order_manager import OrderManager
+    from trading_engine.execution.paper_broker import PaperBroker
+
+    monkeypatch.setattr(settings, "enable_partial_booking", True)
+
+    bus = EventBus()
+    broker = PaperBroker(event_bus=bus, slippage_rate=0.0)
+    om = OrderManager(event_bus=bus, broker=broker, max_orders_per_sec=25)
+
+    base_now = datetime.now(IST_TZ)
+    t_entry = base_now
+    t_1r = base_now + timedelta(minutes=15)
+    t_tp = base_now + timedelta(minutes=35)
+
+    # Initial ticks establish entry price at 09:30 IST
+    await broker.process_tick(Tick(tradingsymbol="RELIANCE", instrument_token=1, ltp=3000.0, bid=2999.5, ask=3000.5, volume=1000, timestamp_ist=t_entry))
+    await broker.process_tick(Tick(tradingsymbol="INFY", instrument_token=2, ltp=1500.0, bid=1499.5, ask=1500.5, volume=1000, timestamp_ist=t_entry))
+
+    high_sig = Signal(
+        signal_id="sig-rel-high",
+        tradingsymbol="RELIANCE",
+        parent_index="NIFTY ENERGY",
+        side=Side.BUY,
+        strategy_name="TREND_MOMENTUM",
+        entry_price=3000.0,
+        stop_loss=2980.0,
+        target_price=3040.0,
+        confidence=0.88,
+        generated_at_ist=t_entry,
+        metadata={"confidence_breakdown": {"base": 50, "ema20_slope": 15, "ema20_cpr": 10, "ema200_align": 10, "cpr_width": 0, "volume_sector": 3, "total": 88, "tier": "HIGH"}},
+    )
+    std_sig = Signal(
+        signal_id="sig-infy-std",
+        tradingsymbol="INFY",
+        parent_index="NIFTY IT",
+        side=Side.BUY,
+        strategy_name="TREND_MOMENTUM",
+        entry_price=1500.0,
+        stop_loss=1490.0,
+        target_price=1520.0,
+        confidence=0.62,
+        generated_at_ist=t_entry,
+        metadata={"confidence_breakdown": {"base": 50, "ema20_slope": 8, "ema20_cpr": 4, "ema200_align": 0, "cpr_width": 0, "volume_sector": 0, "total": 62, "tier": "STD"}},
+    )
+
+    rel_entry_ord = await om.submit_signal_order(high_sig, quantity=10)
+    infy_entry_ord = await om.submit_signal_order(std_sig, quantity=10)
+    assert rel_entry_ord is not None and rel_entry_ord.executed_at_ist is not None
+    assert infy_entry_ord is not None and infy_entry_ord.executed_at_ist is not None
+
+    # Move both to +1R (+20 on RELIANCE -> 3022; +10 on INFY -> 1511)
+    await bus.publish(TickEvent(tick=Tick(tradingsymbol="RELIANCE", instrument_token=1, ltp=3022.0, bid=3021.5, ask=3022.5, volume=1100, timestamp_ist=t_1r)))
+    await bus.publish(TickEvent(tick=Tick(tradingsymbol="INFY", instrument_token=2, ltp=1511.0, bid=1510.5, ask=1511.5, volume=1100, timestamp_ist=t_1r)))
+
+    # HIGH conviction RELIANCE keeps full 10 qty; STD conviction INFY books 50% (5 qty remains)
+    assert om.open_positions["RELIANCE"].quantity == 10
+    assert om.open_positions["RELIANCE"].partial_booked is False
+    assert om.open_positions["INFY"].quantity == 5
+    assert om.open_positions["INFY"].partial_booked is True
+
+    # PROFIT_LOCK flatten skips HIGH conviction RELIANCE while closing STD conviction INFY
+    await om.flatten_all_positions(reason="PROFIT_LOCK_FLOOR_REACHED")
+    assert "RELIANCE" in om.open_positions
+    assert "INFY" not in om.open_positions
+
+    # Now hit RELIANCE full TP at 10:25 IST -> TP order fills at t_tp and OCO SL is cancelled
+    tp_tick = Tick(tradingsymbol="RELIANCE", instrument_token=1, ltp=3041.0, bid=3040.5, ask=3041.5, volume=1200, timestamp_ist=t_tp)
+    await broker.process_tick(tp_tick)
+    assert "RELIANCE" not in om.open_positions
+
+    rel_orders = [o for o in om.orders.values() if o.tradingsymbol == "RELIANCE"]
+    tp_orders = [o for o in rel_orders if o.order_type == OrderType.LIMIT and o.side == Side.SELL]
+    sl_orders = [o for o in rel_orders if o.order_type == OrderType.SL_LIMIT and o.side == Side.SELL]
+    assert len(tp_orders) == 1 and tp_orders[0].executed_at_ist == t_tp
+    assert len(sl_orders) == 1 and sl_orders[0].cancelled_at_ist is not None
+    assert tp_orders[0].executed_at_ist > rel_entry_ord.created_at_ist
+
+    rel_trades = [t for t in om.closed_trades if t.symbol == "RELIANCE"]
+    assert len(rel_trades) == 1
+    assert rel_trades[0].exit_time == t_tp
+    assert rel_trades[0].confidence == pytest.approx(0.88)
+

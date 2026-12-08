@@ -88,6 +88,17 @@ export interface SentinelTag {
   updated_at_ist: string;
 }
 
+export interface ConfidenceBreakdown {
+  base?: number;
+  ema20_slope?: number;
+  ema20_cpr?: number;
+  ema200_align?: number;
+  cpr_width?: number;
+  volume_sector?: number;
+  total?: number;
+  tier?: string;
+}
+
 export interface Signal {
   signal_id: string;
   tradingsymbol: string;
@@ -99,6 +110,7 @@ export interface Signal {
   confidence: number;
   strategy_name: string;
   generated_at_ist: string;
+  metadata?: Record<string, any>;
 }
 
 export interface Order {
@@ -121,10 +133,15 @@ export interface Order {
   target_price?: number;
   is_exit?: boolean;
   strategy_name?: string | null;
+  confidence?: number | null;
+  confidence_breakdown?: ConfidenceBreakdown | null;
   parent_order_id?: string;
   trade_group_id?: string;
   client_order_tag?: string;
   created_at_ist: string;
+  executed_at_ist?: string | null;
+  cancelled_at_ist?: string | null;
+  updated_at_ist?: string | null;
 }
 
 export interface Position {
@@ -147,6 +164,8 @@ export interface Position {
   strategy_name?: string | null;
   sl_order_id?: string;
   tp_order_id?: string;
+  confidence?: number | null;
+  confidence_breakdown?: ConfidenceBreakdown | null;
 }
 
 export interface ClosedTrade {
@@ -163,6 +182,8 @@ export interface ClosedTrade {
   pnl_pct: number;
   exit_reason: string;
   strategy_name?: string | null;
+  confidence?: number | null;
+  confidence_breakdown?: ConfidenceBreakdown | null;
   is_partial?: boolean;
   entry_time: string;
   exit_time: string;

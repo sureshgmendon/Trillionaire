@@ -12,7 +12,7 @@ from collections import deque
 from datetime import date, datetime, time
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 import uuid
 from loguru import logger
 
@@ -37,6 +37,7 @@ from trading_engine.core.event_bus import (
     bus,
 )
 from trading_engine.data.anomaly_detector import AnomalyDetector
+from trading_engine.strategy.confidence import compute_trade_confidence
 
 STOCK_PROFILES_DEFAULT_PATH = (
     Path(__file__).resolve().parents[2] / "research_lab" / "artifacts" / "stock_profiles.json"
@@ -138,6 +139,7 @@ class LiveStrategyRunner:
         # Streaming EMA(20) tracking for symbols and indices
         self._index_ema_20: Dict[str, float] = {}
         self._stock_ema_20: Dict[str, float] = {}
+        self._ema20_history: Dict[str, Deque[float]] = {}
 
         # Latest ticks: symbol -> Tick
         self._latest_ticks: Dict[str, Tick] = {}
@@ -392,6 +394,7 @@ class LiveStrategyRunner:
             self._index_ema_20[sym] = candle.vwap if candle.vwap else candle.close
         else:
             self._index_ema_20[sym] = round(candle.close * alpha_20 + self._index_ema_20[sym] * (1.0 - alpha_20), 2)
+        self._ema20_history.setdefault(sym, deque(maxlen=20)).append(float(self._index_ema_20[sym]))
 
         # Micro-strategies strictly evaluate on M5 interval
         if tf != Timeframe.M5:
@@ -656,6 +659,25 @@ class LiveStrategyRunner:
             signal.metadata["adr_sl_dist"] = sl_dist
             signal.metadata["adr_tp_dist"] = tp_dist
 
+            # Compute 5-factor conviction score (50% -> 100%)
+            cpr_b = self._cpr_levels.get(sym)
+            ema_hist = self._ema20_history.get(sym)
+            conf_res = compute_trade_confidence(
+                side=signal.side,
+                ltp=float(signal.entry_price),
+                ema20_history=ema_hist,
+                ema20_curr=self._index_ema_20.get(sym),
+                cpr_bc=cpr_b[0] if cpr_b else None,
+                cpr_tc=cpr_b[1] if cpr_b else None,
+                ema200=float(candle.ema_200) if candle.ema_200 else None,
+                rvol=float(candle.rvol) if candle.rvol is not None else 0.0,
+                sector_aligned=bool(passed_sector),
+            )
+            signal.confidence = conf_res.confidence
+            signal.metadata["confidence_pct"] = conf_res.score_pct
+            signal.metadata["confidence_tier"] = conf_res.tier
+            signal.metadata["confidence_breakdown"] = conf_res.breakdown
+
             # Choppy-Lunch Volume Filter: Keep scanning 100 stocks, require RVOL >= 2.0 for new entries in 11:45-13:15 IST
             bar_ist = (
                 candle.timestamp_ist.astimezone(IST_TZ)
@@ -858,6 +880,8 @@ class LiveStrategyRunner:
             return
         pos = self.open_positions.get(sym) if self.open_positions else None
         if pos is None or getattr(pos, "strategy_name", None) == "NIFTY50_SCALP" or candle.vwap is None or candle.vwap <= 0:
+            return
+        if getattr(pos, "confidence", None) is not None and float(pos.confidence) >= 0.80:
             return
 
         profile = self.profiles.get(sym)

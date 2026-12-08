@@ -20,6 +20,7 @@ import { DownloadReportsControl } from "@/components/DownloadReportsControl";
 import {
   AnomalyAlert,
   ClosedTrade,
+  ConfidenceBreakdown,
   Order,
   Position,
   RiskAlert,
@@ -63,6 +64,8 @@ interface ReportRow {
   slPrice?: number;
   targetPrice?: number;
   exitReason?: string;
+  confidence?: number | null;
+  confidenceBreakdown?: ConfidenceBreakdown | null;
   timeIst: string;
   sortTimeMs: number;
 }
@@ -100,14 +103,24 @@ function formatIstTime(iso?: string): string {
   });
 }
 
-function getLegRole(ord: Order): { label: "EXIT" | "CANCELLED" | "ENTRY"; rank: number } {
+function getOrderDisplayTimestamp(ord: Order): string {
   if (ord.status === "CANCELLED") {
-    return { label: "CANCELLED", rank: 0 };
+    return ord.cancelled_at_ist || ord.updated_at_ist || ord.created_at_ist;
   }
-  if (ord.is_exit) {
-    return { label: "EXIT", rank: 1 };
+  if (ord.is_exit && ord.status === "FILLED") {
+    return ord.executed_at_ist || ord.updated_at_ist || ord.created_at_ist;
   }
-  return { label: "ENTRY", rank: 2 };
+  return ord.executed_at_ist || ord.created_at_ist;
+}
+
+function getLegRole(ord: Order): { label: "EXIT" | "CANCELLED" | "ENTRY"; rank: number } {
+  if (!ord.is_exit && ord.status !== "CANCELLED") {
+    return { label: "ENTRY", rank: 0 };
+  }
+  if (ord.status === "CANCELLED") {
+    return { label: "CANCELLED", rank: 1 };
+  }
+  return { label: "EXIT", rank: 1 };
 }
 
 interface StockExecutedGroup {
@@ -132,7 +145,13 @@ function groupExecutedOrdersByStock(orders: Order[]): StockExecutedGroup[] {
     const legs = rawLegs.slice().sort((a, b) => {
       const rankDiff = getLegRole(a).rank - getLegRole(b).rank;
       if (rankDiff !== 0) return rankDiff;
-      return new Date(a.created_at_ist).getTime() - new Date(b.created_at_ist).getTime();
+      const tsA = new Date(getOrderDisplayTimestamp(a)).getTime() || 0;
+      const tsB = new Date(getOrderDisplayTimestamp(b)).getTime() || 0;
+      if (tsA !== tsB) return tsA - tsB;
+      // Exact timestamp tie within post-entry bucket: EXIT before CANCELLED
+      if (a.status === "CANCELLED" && b.status !== "CANCELLED") return 1;
+      if (b.status === "CANCELLED" && a.status !== "CANCELLED") return -1;
+      return 0;
     });
 
     const earliestMs = Math.min(
@@ -204,6 +223,86 @@ function getExitReasonBadgeClass(reason: string): string {
   }
 }
 
+const ConfidencePill: React.FC<{
+  id: string;
+  confidence?: number | null;
+  breakdown?: ConfidenceBreakdown | null;
+  openPopoverId: string | null;
+  setOpenPopoverId: React.Dispatch<React.SetStateAction<string | null>>;
+}> = ({ id, confidence, breakdown, openPopoverId, setOpenPopoverId }) => {
+  if (confidence === undefined || confidence === null) return null;
+  const scorePct = Math.round(confidence <= 1 ? confidence * 100 : confidence);
+  const tier = scorePct >= 80 ? "HIGH" : "STD";
+  const isHigh = tier === "HIGH";
+  const isPinned = openPopoverId === id;
+
+  return (
+    <span className="relative inline-flex items-center group/conf">
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpenPopoverId((prev) => (prev === id ? null : id));
+        }}
+        title="Click or hover to inspect 5-factor conviction breakdown"
+        className={`px-1.5 py-0.2 rounded text-[9px] font-bold tracking-tight border transition cursor-pointer ${
+          isHigh
+            ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+            : "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"
+        }`}
+      >
+        {scorePct}% {tier}
+      </button>
+
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`${
+          isPinned ? "block" : "hidden group-hover/conf:block"
+        } absolute left-0 top-full mt-1 z-50 w-56 rounded-lg bg-slate-950 border border-slate-700 shadow-2xl p-2.5 text-[10px] font-mono text-slate-200 whitespace-normal`}
+      >
+        <div className="flex items-center justify-between border-b border-slate-800 pb-1 mb-1.5">
+          <span className="font-bold text-white uppercase tracking-wider">Conviction Breakdown</span>
+          <span className={`font-bold ${isHigh ? "text-emerald-300" : "text-cyan-300"}`}>
+            {scorePct}% {tier}
+          </span>
+        </div>
+        {breakdown ? (
+          <div className="space-y-1 text-[10px]">
+            <div className="flex justify-between">
+              <span className="text-slate-400">Base (30m+1H MACD)</span>
+              <span className="text-white font-semibold">+{breakdown.base ?? 50}%</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">EMA 20 Slope (3-bar)</span>
+              <span className="text-emerald-300">+{breakdown.ema20_slope ?? 0}%</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">EMA 20 vs CPR</span>
+              <span className="text-emerald-300">+{breakdown.ema20_cpr ?? 0}%</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">EMA 200 Alignment</span>
+              <span className="text-emerald-300">+{breakdown.ema200_align ?? 0}%</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">CPR Width</span>
+              <span className="text-emerald-300">+{breakdown.cpr_width ?? 0}%</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">RVOL & Sector</span>
+              <span className="text-emerald-300">+{breakdown.volume_sector ?? 0}%</span>
+            </div>
+          </div>
+        ) : (
+          <div className="text-slate-400 text-[10px]">
+            Conviction score {scorePct}% ({isHigh ? "Full target runner enabled" : "Standard 1R partial + trailing"}).
+          </div>
+        )}
+      </div>
+    </span>
+  );
+};
+
 export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
   positions = [],
   orders = [],
@@ -227,6 +326,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
   const [editPriceInput, setEditPriceInput] = useState<string>("");
   const [modifyingOrders, setModifyingOrders] = useState<Record<string, boolean>>({});
+  const [openConfPopoverId, setOpenConfPopoverId] = useState<string | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
   const [istCutoffActive, setIstCutoffActive] = useState(false);
 
@@ -381,6 +481,8 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
         isOpen: true,
         slPrice: pos.stop_loss,
         targetPrice: pos.target_price,
+        confidence: pos.confidence ?? matchedEntry?.confidence ?? null,
+        confidenceBreakdown: pos.confidence_breakdown ?? matchedEntry?.confidence_breakdown ?? null,
         timeIst: formatIstTime(timeIso),
         sortTimeMs: timeIso ? new Date(timeIso).getTime() : Date.now(),
       });
@@ -414,6 +516,8 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
         slPrice: ct.sl_price,
         targetPrice: ct.target_price,
         exitReason: displayReason,
+        confidence: ct.confidence ?? matchedEntry?.confidence ?? null,
+        confidenceBreakdown: ct.confidence_breakdown ?? matchedEntry?.confidence_breakdown ?? null,
         timeIst: formatIstTime(timeIso),
         sortTimeMs: new Date(ct.exit_time).getTime(),
       });
@@ -680,10 +784,19 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                         </span>
                       </td>
                       <td className="py-2.5 px-3 font-bold text-white whitespace-nowrap">
-                        <span>{sym}</span>
-                        <span className="ml-1.5 text-[9px] px-1 py-0.2 rounded bg-cockpit-surface border border-cockpit-border text-cockpit-muted font-normal">
-                          {ord.order_type === "SL_LIMIT" ? "SL-L" : isTpPending ? "TP-LIM" : ord.order_type}
-                        </span>
+                        <div className="inline-flex items-center space-x-1.5">
+                          <span>{sym}</span>
+                          <span className="text-[9px] px-1 py-0.2 rounded bg-cockpit-surface border border-cockpit-border text-cockpit-muted font-normal">
+                            {ord.order_type === "SL_LIMIT" ? "SL-L" : isTpPending ? "TP-LIM" : ord.order_type}
+                          </span>
+                          <ConfidencePill
+                            id={`open-${ord.order_id}`}
+                            confidence={ord.confidence}
+                            breakdown={ord.confidence_breakdown}
+                            openPopoverId={openConfPopoverId}
+                            setOpenPopoverId={setOpenConfPopoverId}
+                          />
+                        </div>
                       </td>
                       <td className="py-2.5 px-2">
                         <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-500/20 text-purple-300 border border-purple-500/40">
@@ -916,7 +1029,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                               }`}
                             >
                               <td className="py-2 px-3 text-cockpit-muted whitespace-nowrap">
-                                {formatIstTime(ord.created_at_ist)}
+                                {formatIstTime(getOrderDisplayTimestamp(ord))}
                               </td>
                               <td className="py-2 px-2">
                                 <div className="inline-flex items-center space-x-1">
@@ -943,10 +1056,19 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                                 </div>
                               </td>
                               <td className="py-2 px-3 font-bold text-white whitespace-nowrap">
-                                <span>{ord.tradingsymbol}</span>
-                                <span className="ml-1.5 text-[9px] px-1 py-0.2 rounded bg-cockpit-surface border border-cockpit-border text-cockpit-muted font-normal">
-                                  {ord.order_type === "SL_LIMIT" ? "SL-L" : "NSE"}
-                                </span>
+                                <div className="inline-flex items-center space-x-1.5">
+                                  <span>{ord.tradingsymbol}</span>
+                                  <span className="text-[9px] px-1 py-0.2 rounded bg-cockpit-surface border border-cockpit-border text-cockpit-muted font-normal">
+                                    {ord.order_type === "SL_LIMIT" ? "SL-L" : "NSE"}
+                                  </span>
+                                  <ConfidencePill
+                                    id={`exec-${ord.order_id}`}
+                                    confidence={ord.confidence}
+                                    breakdown={ord.confidence_breakdown}
+                                    openPopoverId={openConfPopoverId}
+                                    setOpenPopoverId={setOpenConfPopoverId}
+                                  />
+                                </div>
                               </td>
                               <td className="py-2 px-2">
                                 <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-500/20 text-purple-300 border border-purple-500/40">
@@ -1101,6 +1223,13 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                                   </span>
                                 );
                               })()}
+                              <ConfidencePill
+                                id={`rep-${item.key}`}
+                                confidence={item.confidence}
+                                breakdown={item.confidenceBreakdown}
+                                openPopoverId={openConfPopoverId}
+                                setOpenPopoverId={setOpenConfPopoverId}
+                              />
                               {!item.isOpen && item.exitReason && (
                                 <span
                                   title={
