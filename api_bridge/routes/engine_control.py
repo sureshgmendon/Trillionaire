@@ -133,7 +133,7 @@ async def get_engine_status(engine: TrillionaireEngine = Depends(get_engine)) ->
         "ticker_reconnecting": st.get("ticker_reconnecting", False),
         "open_positions_count": st["open_positions_count"],
         "closed_trades_count": st.get("closed_trades_count", len(engine.order_manager.closed_trades)),
-        "enable_nifty50_scalp": bool(st.get("enable_nifty50_scalp", getattr(settings, "enable_nifty50_scalp", False))),
+        "enable_nifty50_scalp": bool(st.get("enable_nifty50_scalp", getattr(settings, "enable_nifty50_scalp", True))),
         "active_stocks_count": len(engine.strategy_runner.profiles),
         "milestones": st.get("milestones", engine.get_lifecycle_milestones()),
         "funnel_metrics": st.get("funnel_metrics", {

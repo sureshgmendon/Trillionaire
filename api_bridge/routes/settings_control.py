@@ -99,8 +99,10 @@ class UpdateSettingsRequest(BaseModel):
     active_capital_tier: Optional[str] = Field(default=None, description="Tier key in capital_tiers.yaml")
     allocated_capital: Optional[float] = Field(default=None, gt=0, description="Custom paper/live allocated capital override")
     risk_per_trade_pct: Optional[float] = Field(default=None, gt=0, le=10.0, description="Risk per trade percentage override")
-    min_trade_price: Optional[float] = Field(default=None, ge=0, description="Minimum share price (INR) allowed across all strategies")
-    max_trade_price: Optional[float] = Field(default=None, gt=0, description="Maximum share price (INR) allowed across all strategies")
+    min_stock_price: Optional[float] = Field(default=None, ge=0, description="Minimum share price (INR) allowed across all strategies")
+    max_stock_price: Optional[float] = Field(default=None, gt=0, description="Maximum share price (INR) allowed across all strategies")
+    min_trade_price: Optional[float] = Field(default=None, ge=0, description="Minimum share price (INR) alias")
+    max_trade_price: Optional[float] = Field(default=None, gt=0, description="Maximum share price (INR) alias")
     min_daily_adr_rupees: Optional[float] = Field(default=None, ge=0, description="Minimum 14-day daily ADR / swing (INR) required per stock")
     enforce_top20_watchlist: Optional[bool] = Field(default=None, description="Restrict trading strictly to Top 20 Nifty 50 watchlist")
     enable_profit_lock: Optional[bool] = Field(default=None, description="Enable +Rs.5,000 (+1.0%) Profit-Lock & +Rs.6,000 Bonus Ladder")
@@ -165,8 +167,10 @@ async def get_runtime_settings(engine: TrillionaireEngine = Depends(get_engine))
         "active_capital_tier": engine.risk_gatekeeper.tier_name,
         "allocated_capital": engine.risk_gatekeeper.allocated_capital,
         "risk_per_trade_pct": engine.risk_gatekeeper.risk_per_trade_pct,
-        "min_trade_price": float(getattr(settings, "min_trade_price", 1000.0)),
-        "max_trade_price": float(getattr(settings, "max_trade_price", 7000.0)),
+        "min_stock_price": float(getattr(settings, "effective_min_stock_price", getattr(settings, "min_stock_price", 750.0))),
+        "max_stock_price": float(getattr(settings, "effective_max_stock_price", getattr(settings, "max_stock_price", 100000.0))),
+        "min_trade_price": float(getattr(settings, "effective_min_stock_price", getattr(settings, "min_trade_price", 750.0))),
+        "max_trade_price": float(getattr(settings, "effective_max_stock_price", getattr(settings, "max_trade_price", 100000.0))),
         "min_daily_adr_rupees": float(getattr(settings, "min_daily_adr_rupees", 10.0)),
         "enforce_top20_watchlist": bool(getattr(settings, "enforce_top20_watchlist", False)),
         "enable_profit_lock": bool(getattr(settings, "enable_profit_lock", True)),
@@ -181,7 +185,7 @@ async def get_runtime_settings(engine: TrillionaireEngine = Depends(get_engine))
         "enable_partial_booking": bool(getattr(settings, "enable_partial_booking", True)),
         "enable_lunch_volume_filter": bool(getattr(settings, "enable_lunch_volume_filter", True)),
         "enable_vision_filter": bool(getattr(settings, "enable_vision_filter", True)),
-        "enable_nifty50_scalp": bool(getattr(settings, "enable_nifty50_scalp", False)),
+        "enable_nifty50_scalp": bool(getattr(settings, "enable_nifty50_scalp", True)),
         "enable_early_trend_exit": bool(getattr(settings, "enable_early_trend_exit", False)),
         "entry_start_time_ist": str(getattr(settings, "entry_start_time_ist", "09:25")),
         "engine_running": engine.is_running,
@@ -220,6 +224,14 @@ async def update_runtime_settings(
 
     if "entry_start_time_ist" in updates:
         updates["no_entry_before"] = updates["entry_start_time_ist"]
+    if "min_stock_price" in updates and "min_trade_price" not in updates:
+        updates["min_trade_price"] = updates["min_stock_price"]
+    elif "min_trade_price" in updates and "min_stock_price" not in updates:
+        updates["min_stock_price"] = updates["min_trade_price"]
+    if "max_stock_price" in updates and "max_trade_price" not in updates:
+        updates["max_trade_price"] = updates["max_stock_price"]
+    elif "max_trade_price" in updates and "max_stock_price" not in updates:
+        updates["max_stock_price"] = updates["max_trade_price"]
 
     if updates:
         logger.info(f"[SETTINGS UPDATE] Persisting {len(updates)} updated fields to .env: {list(updates.keys())}")

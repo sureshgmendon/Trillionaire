@@ -63,6 +63,7 @@ interface ReportRow {
   slPrice?: number;
   targetPrice?: number;
   exitReason?: string;
+  timeIst: string;
   sortTimeMs: number;
 }
 
@@ -161,9 +162,32 @@ function groupExecutedOrdersByStock(orders: Order[]): StockExecutedGroup[] {
   return groups.sort((a, b) => a.earliestMs - b.earliestMs);
 }
 
+function resolveExitReasonLabel(rawReason?: string | null, netPnl?: number | null): string {
+  const reason = (rawReason || "").trim();
+  if (!reason) return "";
+  const upper = reason.toUpperCase();
+  if (upper === "PROFIT_LOCK" || upper.includes("PROFIT_LOCK")) {
+    return "PROFIT_LOCK";
+  }
+  const isStopLossExit =
+    upper.includes("SL_HIT") ||
+    upper.includes("STOP_LOSS") ||
+    upper.includes("BREAKEVEN") ||
+    upper === "SL" ||
+    upper === "SL-L" ||
+    upper === "SL-M" ||
+    upper.startsWith("SL_") ||
+    upper.startsWith("SL-");
+  if (isStopLossExit) {
+    return netPnl !== undefined && netPnl !== null && netPnl > 0 ? "PROFIT_LOCK" : "SL_HIT";
+  }
+  return reason;
+}
+
 function getExitReasonBadgeClass(reason: string): string {
   switch (reason) {
     case "TARGET_HIT":
+    case "PROFIT_LOCK":
       return "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
     case "PARTIAL_BOOK_1R":
       return "bg-teal-500/20 text-teal-300 border-teal-500/40";
@@ -322,11 +346,26 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
 
   const reportItems: ReportRow[] = useMemo(() => {
     const rows: ReportRow[] = [];
+    const filledEntryByOrderId = new Map<string, Order>();
+    const filledEntryBySymbol = new Map<string, Order>();
+    for (const o of orders) {
+      if (!o.is_exit && o.status === "FILLED") {
+        filledEntryByOrderId.set(o.order_id, o);
+        if (o.trade_group_id) filledEntryByOrderId.set(o.trade_group_id, o);
+        if (!filledEntryBySymbol.has(o.tradingsymbol)) {
+          filledEntryBySymbol.set(o.tradingsymbol, o);
+        }
+      }
+    }
 
     // 1. Live running open positions (Qty != 0) updated dynamically on every tick
     for (const pos of positions) {
       if (Math.abs(pos.quantity ?? 0) === 0) continue;
       const metrics = computeOpenPositionMetrics(pos, ticks);
+      const matchedEntry =
+        (pos.entry_order_id ? filledEntryByOrderId.get(pos.entry_order_id) : undefined) ||
+        filledEntryBySymbol.get(metrics.sym);
+      const timeIso = pos.entry_time || matchedEntry?.created_at_ist;
 
       rows.push({
         key: `open-${metrics.sym}`,
@@ -342,7 +381,8 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
         isOpen: true,
         slPrice: pos.stop_loss,
         targetPrice: pos.target_price,
-        sortTimeMs: pos.entry_time ? new Date(pos.entry_time).getTime() : Date.now(),
+        timeIst: formatIstTime(timeIso),
+        sortTimeMs: timeIso ? new Date(timeIso).getTime() : Date.now(),
       });
     }
 
@@ -355,6 +395,10 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
       const closedPnl = (ct as any).net_pnl ?? (ct as any).pnl ?? ct.realized_pnl ?? 0;
       const rawQty = Math.abs(ct.filled_qty || (ct as any).quantity || 0);
       const signedQty = ct.side === "SELL" ? -rawQty : rawQty;
+      const matchedEntry =
+        filledEntryByOrderId.get(ct.order_id) || filledEntryBySymbol.get(ct.symbol);
+      const timeIso = ct.entry_time || matchedEntry?.created_at_ist || ct.exit_time;
+      const displayReason = resolveExitReasonLabel(ct.exit_reason, closedPnl);
       rows.push({
         key: `closed-${ct.order_id}-${ct.exit_time}`,
         product: ct.product || "MIS",
@@ -369,13 +413,14 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
         isOpen: false,
         slPrice: ct.sl_price,
         targetPrice: ct.target_price,
-        exitReason: ct.exit_reason,
+        exitReason: displayReason,
+        timeIst: formatIstTime(timeIso),
         sortTimeMs: new Date(ct.exit_time).getTime(),
       });
     }
 
     return rows;
-  }, [positions, closedTrades, ticks]);
+  }, [positions, closedTrades, ticks, orders]);
 
   const filteredReportItems = useMemo(() => {
     if (!reportSearch.trim()) return reportItems;
@@ -828,7 +873,35 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                             ord.average_fill_price ?? ord.limit_price ?? ord.trigger_price ?? 0;
                           const isComplete = ord.status === "FILLED";
                           const isRejected = ord.status === "REJECTED";
-                          const reasonBadge = ord.rejection_reason || ord.exit_reason;
+                          const rawReason = ord.rejection_reason || ord.exit_reason;
+                          let matchedExitPnl: number | null = null;
+                          if (isComplete && ord.is_exit) {
+                            const matchedCt = closedTrades.find(
+                              (ct) =>
+                                ct.order_id === ord.order_id ||
+                                (ct.symbol === ord.tradingsymbol &&
+                                  ((ord.parent_order_id && ord.parent_order_id === ct.order_id) ||
+                                    (Math.abs(ct.actual_exit_price - execPrice) < 0.1 &&
+                                      ct.filled_qty === (ord.filled_quantity || ord.quantity))))
+                            );
+                            if (matchedCt) {
+                              matchedExitPnl =
+                                (matchedCt as any).net_pnl ??
+                                (matchedCt as any).pnl ??
+                                matchedCt.realized_pnl ??
+                                0;
+                            } else if (grp.weightedAvgEntry > 0 && execPrice > 0) {
+                              // SELL exit on BUY trade gains when execPrice > weightedAvgEntry; BUY exit on SELL trade gains when execPrice < weightedAvgEntry
+                              matchedExitPnl =
+                                ord.side === "SELL"
+                                  ? execPrice - grp.weightedAvgEntry
+                                  : grp.weightedAvgEntry - execPrice;
+                            }
+                          }
+                          const reasonBadge =
+                            isComplete && ord.is_exit && rawReason
+                              ? resolveExitReasonLabel(rawReason, matchedExitPnl)
+                              : rawReason;
                           const role = getLegRole(ord);
                           const isSelected = selectedSymbol === ord.tradingsymbol;
 
@@ -935,6 +1008,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                 <tr>
                   <th className="py-2 px-2">Product</th>
                   <th className="py-2 px-2">Instruments</th>
+                  <th className="py-2 px-2">Time</th>
                   <th className="py-2 px-1.5 text-right">Qty</th>
                   <th className="py-2 px-1.5 text-right">LTP</th>
                   <th className="py-2 px-1.5 text-right">Entry</th>
@@ -950,7 +1024,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
               <tbody className="divide-y divide-cockpit-border/40 align-top">
                 {filteredReportItems.length === 0 ? (
                   <tr>
-                    <td colSpan={12} className="py-12 px-4 text-center text-cockpit-muted text-xs font-mono">
+                    <td colSpan={13} className="py-12 px-4 text-center text-cockpit-muted text-xs font-mono">
                       {reportSearch
                         ? "No positions matching query."
                         : "No live or closed positions recorded today."}
@@ -1042,6 +1116,9 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                                 </span>
                               )}
                             </div>
+                          </td>
+                          <td className="py-1.5 px-2 font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                            {item.timeIst}
                           </td>
                           <td
                             className={`py-1.5 px-1.5 text-right font-medium tabular-nums ${
@@ -1161,7 +1238,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
 
                         {/* 2. Thick Horizontal Separator Bar Between Running & Completed Trades */}
                         <tr aria-hidden="true">
-                          <td colSpan={12} className="p-0 border-t-4 border-slate-700/90 bg-slate-950/90">
+                          <td colSpan={13} className="p-0 border-t-4 border-slate-700/90 bg-slate-950/90">
                             <div className="px-3 py-1 flex items-center justify-between text-[10px] uppercase tracking-wider font-semibold text-slate-400">
                               <span>Completed Trades ({closedReportItems.length})</span>
                             </div>
@@ -1179,7 +1256,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
               {/* Clean Single-Line Sticky Footer Aligned Under the PL Column */}
               <tfoot className="sticky bottom-0 z-20 bg-slate-950/95 backdrop-blur border-t border-slate-700 shadow-[0_-4px_14px_rgba(0,0,0,0.5)]">
                 <tr className="whitespace-nowrap">
-                  <td colSpan={9} className="py-2 px-2">
+                  <td colSpan={10} className="py-2 px-2">
                     <div className="inline-flex items-center gap-x-2 px-2 py-0.5 rounded bg-cockpit-card border border-cockpit-border text-[10px] font-mono font-medium text-cockpit-muted">
                       <span>
                         Realized:{" "}

@@ -1269,7 +1269,7 @@ class TrillionaireEngine:
             "ticker_reconnecting": bool(getattr(self.broker, "ticker_reconnecting", False)),
             "open_positions_count": len(self.order_manager.open_positions),
             "closed_trades_count": len(self.order_manager.closed_trades),
-            "enable_nifty50_scalp": bool(getattr(settings, "enable_nifty50_scalp", False)),
+            "enable_nifty50_scalp": bool(getattr(settings, "enable_nifty50_scalp", True)),
             "milestones": self.get_lifecycle_milestones(),
             "funnel_metrics": getattr(self.strategy_runner, "funnel_metrics", {
                 "candles_evaluated": 0,

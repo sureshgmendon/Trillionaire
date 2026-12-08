@@ -353,8 +353,10 @@ async def test_no_15m_dual_break_early_exit_and_pure_mtf_macd_rules(monkeypatch)
 
     monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
     assert settings.enforce_top20_watchlist is False
-    assert settings.min_trade_price == 1000.0
-    assert settings.max_trade_price == 7000.0
+    assert settings.min_stock_price == 750.0
+    assert settings.max_stock_price == 100000.0
+    assert settings.min_trade_price == 750.0
+    assert settings.max_trade_price == 100000.0
     monkeypatch.setattr(settings, "min_daily_adr_rupees", 10.0)
 
     bus = EventBus()
@@ -1072,17 +1074,27 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
     )
     rows, r_tot, u_tot, n_tot = _prepare_pl_rows([ct], [], {})
     assert rows[0]["strategy_name"] == "MORNING_GAP_FILL"
+    assert rows[0]["time_ist"] == "09:45:00"
     wb = build_pl_report_workbook(rows, [], r_tot, u_tot, n_tot)
     ws = wb["PL Report"]
     assert [ws.cell(row=1, column=i).value for i in range(1, 11)] == expected_prefix
+    assert ws.cell(row=1, column=14).value == "Time (IST)"
     assert ws.cell(row=2, column=1).value == "MIS"
     assert ws.cell(row=2, column=2).value == "ICICIBANK"
     assert "+100%" in str(ws.cell(row=2, column=8).value)
     assert ws.cell(row=2, column=9).value == 600.0
     assert ws.cell(row=2, column=11).value == "MORNING_GAP_FILL"
+    assert ws.cell(row=2, column=14).value == "09:45:00"
     assert ws.cell(row=ws.max_row, column=1).value == "TOTAL"
     assert ws.cell(row=ws.max_row, column=8).value == "COMBINED TOTAL P&L"
     assert ws.cell(row=ws.max_row, column=9).value == 600.0
+
+    # Trailing SL closing in net profit (> 0) renders PROFIT_LOCK, whereas losing SL stays SL_HIT
+    ct_trail_win = ct.model_copy(update={"order_id": "ord-trail-win", "exit_reason": "SL_HIT", "realized_pnl": 320.0})
+    ct_trail_loss = ct.model_copy(update={"order_id": "ord-trail-loss", "exit_reason": "SL_HIT", "realized_pnl": -180.0})
+    rows_tr, _, _, _ = _prepare_pl_rows([ct_trail_win, ct_trail_loss], [], {})
+    assert rows_tr[0]["status"] == "PROFIT_LOCK"
+    assert rows_tr[1]["status"] == "SL_HIT"
 
 
 @pytest.mark.asyncio
@@ -1105,8 +1117,10 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
 
     assert len(TOP_20_NIFTY50_SYMBOLS) == 20
     assert settings.enforce_top20_watchlist is False
-    assert settings.min_trade_price == 1000.0
-    assert settings.max_trade_price == 7000.0
+    assert settings.min_stock_price == 750.0
+    assert settings.max_stock_price == 100000.0
+    assert settings.min_trade_price == 750.0
+    assert settings.max_trade_price == 100000.0
     assert settings.min_daily_adr_rupees == 10.0
     assert settings.max_daily_swing_used_pct == 0.70
     monkeypatch.setattr(settings, "enable_vision_filter", False)
@@ -1270,18 +1284,18 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
         "NIFTY BANK", Timeframe.M5, 10, 5, 48100.0, 48200.0, 48050.0, 48180.0, vwap=48100.0
     )
 
-    # Sub-1000 rejected cleanly
+    # Sub-750 rejected cleanly
     assert await runner.on_candle_close(
-        CandleCloseEvent(candle=_candle("CANBK", Timeframe.M5, 10, 5, 845.0, 855.0, 840.0, 850.0, vwap=845.0, atr_14=5.0))
+        CandleCloseEvent(candle=_candle("CANBK", Timeframe.M5, 10, 5, 695.0, 705.0, 690.0, 700.0, vwap=695.0, atr_14=5.0))
     ) is None
     assert await runner.on_candle_close(
         CandleCloseEvent(candle=_candle("ICICIBANK", Timeframe.M5, 10, 5, 1192.0, 1202.0, 1191.0, 1200.0, vwap=1190.0, atr_14=4.0))
     ) is None
     assert any("below min Rs.10.00" in log["reason"] for log in runner.funnel_logs if log["symbol"] == "ICICIBANK")
 
-    # Above Rs.7,000 high-price stock rejected cleanly
+    # Above Rs.1,00,000 high-price stock rejected cleanly
     assert await runner.on_candle_close(
-        CandleCloseEvent(candle=_candle("MARUTI", Timeframe.M5, 10, 5, 7450.0, 7550.0, 7400.0, 7500.0, vwap=7400.0))
+        CandleCloseEvent(candle=_candle("MARUTI", Timeframe.M5, 10, 5, 104500.0, 105500.0, 104000.0, 105000.0, vwap=104000.0))
     ) is None
 
     # Rs.6,500 stock (within Rs.1,000-Rs.7,000 ceiling) fires cleanly with 18%-22% SL & 34%-42% TP (TP >= 1.8*SL)

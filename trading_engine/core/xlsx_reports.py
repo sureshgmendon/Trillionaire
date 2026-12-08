@@ -53,7 +53,29 @@ PL_HEADERS = [
     "Strategy",
     "Status / Reason",
     "Date",
+    "Time (IST)",
 ]
+
+
+def _normalize_pl_exit_status(raw_status: Any, net_pnl: float) -> str:
+    """Maps protective SL exits closing in net profit (> 0) to PROFIT_LOCK, keeping losses as SL_HIT."""
+    reason = str(raw_status or "").strip()
+    if not reason:
+        return "CLOSED"
+    upper = reason.upper()
+    if "PROFIT_LOCK" in upper:
+        return "PROFIT_LOCK"
+    is_sl = (
+        "SL_HIT" in upper
+        or "STOP_LOSS" in upper
+        or "BREAKEVEN" in upper
+        or upper in ("SL", "SL-L", "SL-M")
+        or upper.startswith("SL_")
+        or upper.startswith("SL-")
+    )
+    if is_sl:
+        return "PROFIT_LOCK" if net_pnl > 0 else "SL_HIT"
+    return reason
 
 
 def _format_pl_bar(
@@ -295,10 +317,11 @@ def _prepare_pl_rows(
             else 0.0,
             2,
         )
-        d_str, _ = _format_ist_time(p.get("entry_time"))
+        d_str, t_str = _format_ist_time(p.get("entry_time"))
         unrealized_total += unrealized
         rows.append({
             "date": d_str,
+            "time_ist": t_str,
             "product": "MIS",
             "instrument": sym,
             "strategy_name": str(p.get("strategy_name") or ""),
@@ -319,10 +342,14 @@ def _prepare_pl_rows(
         pnl_val = round(float(ct.get("realized_pnl") or ct.get("net_pnl") or 0.0), 2)
         realized_total += pnl_val
         d_str = str(ct.get("date") or "")
+        entry_or_exit = ct.get("entry_time") or ct.get("exit_time")
+        fmt_date, t_str = _format_ist_time(entry_or_exit)
         if not d_str:
-            d_str, _ = _format_ist_time(ct.get("exit_time") or ct.get("entry_time"))
+            d_str = fmt_date
+        eff_status = _normalize_pl_exit_status(ct.get("exit_reason") or "CLOSED", pnl_val)
         rows.append({
             "date": d_str,
+            "time_ist": t_str,
             "product": str(ct.get("product") or "MIS"),
             "instrument": str(ct.get("symbol") or ct.get("instrument") or ""),
             "strategy_name": str(ct.get("strategy_name") or ""),
@@ -335,7 +362,7 @@ def _prepare_pl_rows(
             "exit_price": round(float(ct.get("actual_exit_price") or 0.0), 2),
             "pnl": pnl_val,
             "chg_pct": round(float(ct.get("pnl_pct") or 0.0), 2),
-            "status": str(ct.get("exit_reason") or "CLOSED"),
+            "status": eff_status,
         })
 
     realized_total = round(realized_total, 2)
@@ -390,6 +417,7 @@ def build_pl_report_workbook(
             r.get("strategy_name", ""),
             r.get("status", ""),
             r.get("date", ""),
+            r.get("time_ist", ""),
         ])
         row_idx = ws_pl.max_row
         bar_font = Font(bold=True, size=9, color="047857" if is_profit else "B91C1C")
@@ -402,6 +430,13 @@ def build_pl_report_workbook(
         ws_pl.cell(row=row_idx, column=8).fill = bar_fill
         ws_pl.cell(row=row_idx, column=8).alignment = Alignment(horizontal="center", vertical="center")
         ws_pl.cell(row=row_idx, column=9).font = Font(bold=True, size=10, color="047857" if is_profit else "B91C1C")
+        status_str = str(r.get("status") or "").upper()
+        if status_str in ("PROFIT_LOCK", "TARGET_HIT"):
+            ws_pl.cell(row=row_idx, column=12).font = Font(bold=True, size=9, color="047857")
+            ws_pl.cell(row=row_idx, column=12).fill = PatternFill(start_color="E6F4EA", end_color="E6F4EA", fill_type="solid")
+        elif status_str == "SL_HIT":
+            ws_pl.cell(row=row_idx, column=12).font = Font(bold=True, size=9, color="B91C1C")
+            ws_pl.cell(row=row_idx, column=12).fill = PatternFill(start_color="FCE8E6", end_color="FCE8E6", fill_type="solid")
 
     total_row_idx = ws_pl.max_row + 1
     ws_pl.append([
@@ -414,6 +449,7 @@ def build_pl_report_workbook(
         "",
         "COMBINED TOTAL P&L",
         round(net_total, 2),
+        "",
         "",
         "",
         "",
@@ -436,12 +472,34 @@ def build_pl_report_workbook(
     _style_sheet(ws_ord, EXECUTED_HEADERS, header_color="0F172A")
 
     sorted_orders = _sort_executed_orders_stock_first(executed_orders)
+    entry_avg_by_sym: Dict[str, float] = {}
+    entry_side_by_sym: Dict[str, str] = {}
     for ord_d in sorted_orders:
-        exec_price = ord_d.get("average_fill_price") or ord_d.get("limit_price") or ord_d.get("trigger_price") or 0.0
+        if not ord_d.get("is_exit") and str(ord_d.get("status") or "").upper() in ("FILLED", "COMPLETE"):
+            sym_k = str(ord_d.get("tradingsymbol") or "")
+            px_k = float(ord_d.get("average_fill_price") or ord_d.get("limit_price") or 0.0)
+            if sym_k and px_k > 0:
+                entry_avg_by_sym[sym_k] = px_k
+                entry_side_by_sym[sym_k] = str(ord_d.get("side") or "BUY").upper()
+    pl_pnl_by_sym = {
+        str(r.get("instrument") or ""): float(r.get("pnl") or 0.0)
+        for r in pl_rows
+        if r.get("status") not in ("OPEN",)
+    }
+
+    for ord_d in sorted_orders:
+        exec_price = float(ord_d.get("average_fill_price") or ord_d.get("limit_price") or ord_d.get("trigger_price") or 0.0)
         status_raw = str(ord_d.get("status") or "")
         status_label = "COMPLETE" if status_raw == "FILLED" else status_raw
         qty_str = f"{ord_d.get('filled_quantity', 0)}/{ord_d.get('quantity', 0)}"
         reason = ord_d.get("rejection_reason") or ord_d.get("exit_reason") or ("ENTRY" if not ord_d.get("is_exit") else "")
+        if ord_d.get("is_exit") and status_label == "COMPLETE" and reason:
+            sym_k = str(ord_d.get("tradingsymbol") or "")
+            est_pnl = pl_pnl_by_sym.get(sym_k, 0.0)
+            if est_pnl == 0.0 and sym_k in entry_avg_by_sym and exec_price > 0:
+                ent_px = entry_avg_by_sym[sym_k]
+                est_pnl = (exec_price - ent_px) if entry_side_by_sym.get(sym_k) == "BUY" else (ent_px - exec_price)
+            reason = _normalize_pl_exit_status(reason, est_pnl)
         ws_ord.append([
             ord_d.get("_sort_date", ""),
             ord_d.get("_sort_time", ""),

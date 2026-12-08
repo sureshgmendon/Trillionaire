@@ -489,8 +489,8 @@ class Nifty50Scalper:
         if count_funnel:
             self._increment_funnel_counter("candles_evaluated")
 
-        min_price = float(getattr(settings, "min_trade_price", 1000.0))
-        max_price = float(getattr(settings, "max_trade_price", 7000.0))
+        min_price = float(getattr(settings, "effective_min_stock_price", getattr(settings, "min_stock_price", getattr(settings, "min_trade_price", 750.0))))
+        max_price = float(getattr(settings, "effective_max_stock_price", getattr(settings, "max_stock_price", getattr(settings, "max_trade_price", 100000.0))))
         ltp = self._get_latest_price(sym, candle.close)
         if ltp < min_price or ltp > max_price:
             await self._emit_funnel_log(

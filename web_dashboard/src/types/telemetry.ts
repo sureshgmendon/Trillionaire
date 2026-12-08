@@ -294,6 +294,8 @@ export interface RuntimeSettings {
   active_capital_tier: string;
   allocated_capital: number;
   risk_per_trade_pct?: number;
+  min_stock_price?: number;
+  max_stock_price?: number;
   min_trade_price?: number;
   max_trade_price?: number;
   min_daily_adr_rupees?: number;
@@ -332,6 +334,8 @@ export interface UpdateSettingsPayload {
   active_capital_tier?: string;
   allocated_capital?: number;
   risk_per_trade_pct?: number;
+  min_stock_price?: number;
+  max_stock_price?: number;
   min_trade_price?: number;
   max_trade_price?: number;
   min_daily_adr_rupees?: number;

@@ -86,13 +86,21 @@ class Settings(BaseSettings):
         default=False,
         description="Restrict live/paper trading strictly to the Top 20 Nifty 50 Trade Book watchlist",
     )
-    min_trade_price: float = Field(
-        default=1000.0,
+    min_stock_price: float = Field(
+        default=750.0,
         description="Minimum stock share price (INR) allowed across all trading strategies",
     )
-    max_trade_price: float = Field(
-        default=7000.0,
+    max_stock_price: float = Field(
+        default=100000.0,
         description="Maximum stock share price (INR) allowed across all trading strategies",
+    )
+    min_trade_price: float = Field(
+        default=750.0,
+        description="Minimum stock share price (INR) alias for backward compatibility",
+    )
+    max_trade_price: float = Field(
+        default=100000.0,
+        description="Maximum stock share price (INR) alias for backward compatibility",
     )
     min_daily_adr_rupees: float = Field(
         default=10.0,
@@ -165,8 +173,8 @@ class Settings(BaseSettings):
         description="Screen confirmed trade signals using Gemini Vision chart trap filter",
     )
     enable_nifty50_scalp: bool = Field(
-        default=False,
-        description="Enable Parallel NIFTY 50 Quick Scalp (M1 VWAP Pullback) in isolated 1-slot 0.20% risk bucket",
+        default=True,
+        description="Enable Quick Scalp (1m) — Fast 1-minute pullback scalps on liquid NIFTY 50 leaders",
     )
     enable_early_trend_exit: bool = Field(
         default=False,
@@ -191,6 +199,22 @@ class Settings(BaseSettings):
         """Parse 'HH:MM' string to datetime.time."""
         hour, minute = map(int, field_val.split(":"))
         return time(hour, minute, 0)
+
+    @property
+    def effective_min_stock_price(self) -> float:
+        if float(self.min_stock_price) != 750.0:
+            return float(self.min_stock_price)
+        if float(self.min_trade_price) != 750.0:
+            return float(self.min_trade_price)
+        return 750.0
+
+    @property
+    def effective_max_stock_price(self) -> float:
+        if float(self.max_stock_price) != 100000.0:
+            return float(self.max_stock_price)
+        if float(self.max_trade_price) != 100000.0:
+            return float(self.max_trade_price)
+        return 100000.0
 
     @property
     def no_entry_before_time(self) -> time:

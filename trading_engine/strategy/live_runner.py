@@ -63,8 +63,8 @@ def compute_adr_scaled_sl_tp(
     if adr <= 0.0:
         adr = max(10.0, round(px * 0.015, 2))
 
-    min_price = float(getattr(settings, "min_trade_price", 1000.0))
-    max_price = float(getattr(settings, "max_trade_price", 7000.0))
+    min_price = float(getattr(settings, "effective_min_stock_price", getattr(settings, "min_stock_price", getattr(settings, "min_trade_price", 750.0))))
+    max_price = float(getattr(settings, "effective_max_stock_price", getattr(settings, "max_stock_price", getattr(settings, "max_trade_price", 100000.0))))
     price_span = max(1.0, max_price - min_price)
 
     # Normalize LTP across [min_trade_price .. max_trade_price] -> [0.0 .. 1.0]
@@ -423,9 +423,9 @@ class LiveStrategyRunner:
             await self._record_funnel_log(candle, profile, "EVAL", False, skip_msg)
             return None
 
-        # Price Range Gate (Rs.1,000 - Rs.7,000)
-        min_price = float(getattr(settings, "min_trade_price", 1000.0))
-        max_price = float(getattr(settings, "max_trade_price", 7000.0))
+        # Price Range Gate (Rs.750 - Rs.1,00,000 by default)
+        min_price = float(getattr(settings, "effective_min_stock_price", getattr(settings, "min_stock_price", getattr(settings, "min_trade_price", 750.0))))
+        max_price = float(getattr(settings, "effective_max_stock_price", getattr(settings, "max_stock_price", getattr(settings, "max_trade_price", 100000.0))))
         if float(candle.close) < min_price or float(candle.close) > max_price:
             skip_msg = f"Skipped: Price Rs.{candle.close:.2f} outside [Rs.{min_price:.2f}, Rs.{max_price:.2f}]"
             logger.debug(f"[PRICE FILTER] {sym} {skip_msg}")

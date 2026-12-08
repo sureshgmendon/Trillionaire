@@ -42,11 +42,17 @@ DEFAULT_MARKETABLE_BUFFER_PCT = 0.001  # 0.1% buffer above ask / below bid
 MAX_PRICE_DEVIATION_PCT = 0.05  # 5% sanity ceiling vs live tick LTP
 
 
-def normalize_exit_reason(raw_reason: Optional[str], breakeven_advanced: bool = False) -> str:
-    """Normalizes internal exit reasons to canonical codes: TARGET_HIT, SL_HIT, PARTIAL_BOOK_1R, FLATTEN_ALL, MANUAL_EXIT, EOD_SQUARE_OFF."""
+def normalize_exit_reason(
+    raw_reason: Optional[str],
+    breakeven_advanced: bool = False,
+    realized_pnl: Optional[float] = None,
+) -> str:
+    """Normalizes internal exit reasons to canonical codes: TARGET_HIT, PROFIT_LOCK, SL_HIT, PARTIAL_BOOK_1R, FLATTEN_ALL, MANUAL_EXIT, EOD_SQUARE_OFF."""
     if not raw_reason:
         return "MANUAL_EXIT"
     upper = raw_reason.upper()
+    if "PROFIT_LOCK" in upper:
+        return "PROFIT_LOCK"
     if "PARTIAL" in upper:
         return "PARTIAL_BOOK_1R"
     if "TARGET" in upper or upper == "TP_HIT":
@@ -56,6 +62,8 @@ def normalize_exit_reason(raw_reason: Optional[str], breakeven_advanced: bool = 
     if "1510" in upper or "EOD" in upper or "SQUARE_OFF" in upper or "TIME" in upper:
         return "EOD_SQUARE_OFF"
     if "SL" in upper or "STOP_LOSS" in upper or "BREAKEVEN" in upper:
+        if realized_pnl is not None and realized_pnl > 0:
+            return "PROFIT_LOCK"
         return "SL_HIT"
     if "MANUAL" in upper:
         return "MANUAL_EXIT"
@@ -959,6 +967,7 @@ class OrderManager:
                     norm_exit_reason = normalize_exit_reason(
                         order.exit_reason,
                         breakeven_advanced=self._breakeven_advanced.get(sym, False),
+                        realized_pnl=realized_pnl,
                     )
                     order.exit_reason = norm_exit_reason
                     if order.parent_order_id is None and pos.entry_order_id:

@@ -298,8 +298,15 @@ async def test_lunch_volume_filter_and_strategy_toggles(monkeypatch):
     monkeypatch.setattr(settings, "enable_lunch_volume_filter", True)
     monkeypatch.setattr(settings, "enable_trend_strategy", True)
     assert settings.enforce_top20_watchlist is False
-    assert settings.min_trade_price == 1000.0
-    assert settings.max_trade_price == 7000.0
+    assert settings.min_stock_price == 750.0
+    assert settings.max_stock_price == 100000.0
+    assert settings.min_trade_price == 750.0
+    assert settings.max_trade_price == 100000.0
+    assert settings.enable_trend_strategy is True
+    assert settings.enable_mean_reversion_strategy is True
+    assert settings.enable_rvol_breakout_strategy is True
+    assert settings.enable_gap_fill_strategy is True
+    assert settings.enable_nifty50_scalp is True
     assert settings.max_daily_swing_used_pct == 0.70
     monkeypatch.setattr(settings, "entry_start_time_ist", "09:25")
 
@@ -649,6 +656,12 @@ async def test_positive_expectancy_gate_trade_cap_30m_cooldown_and_5k_profit_loc
     assert gk.calculate_position_size(sig_7) == 0
 
     # 4) +Rs.5,000 Profit Lock arms & +Rs.4,500 tight floor flattens and locks session
+    from trading_engine.execution.order_manager import normalize_exit_reason
+
+    assert normalize_exit_reason("SL_HIT", realized_pnl=250.0) == "PROFIT_LOCK"
+    assert normalize_exit_reason("SL-L", realized_pnl=10.5) == "PROFIT_LOCK"
+    assert normalize_exit_reason("SL_HIT", realized_pnl=-150.0) == "SL_HIT"
+
     gk.reset_daily_state(trade_date=t0.date())
     gk.set_flatten_handler(mock_flatten)
     gk.realized_daily_pnl = 3200.0

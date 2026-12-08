@@ -57,9 +57,9 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
   const [dataFeeder, setDataFeeder] = useState<DataFeederType>("ZERODHA_KITE");
   const [capitalTier, setCapitalTier] = useState<string>("TIER_0_PAPER");
   const [allocatedCapital, setAllocatedCapital] = useState<string>("500000");
-  const [riskPerTradePct, setRiskPerTradePct] = useState<string>("0.5");
-  const [minTradePrice, setMinTradePrice] = useState<string>("1000");
-  const [maxTradePrice, setMaxTradePrice] = useState<string>("7000");
+  const [riskPerTradePct, setRiskPerTradePct] = useState<string>("0.35");
+  const [minTradePrice, setMinTradePrice] = useState<string>("750");
+  const [maxTradePrice, setMaxTradePrice] = useState<string>("100000");
   const [minDailyAdrRupees, setMinDailyAdrRupees] = useState<string>("10");
   const [enforceTop20Watchlist, setEnforceTop20Watchlist] = useState(false);
   const [enableProfitLock, setEnableProfitLock] = useState(true);
@@ -79,7 +79,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
   const [enablePartialBooking, setEnablePartialBooking] = useState(true);
   const [enableLunchVolumeFilter, setEnableLunchVolumeFilter] = useState(true);
   const [enableVisionFilter, setEnableVisionFilter] = useState(true);
-  const [enableNifty50Scalp, setEnableNifty50Scalp] = useState(false);
+  const [enableNifty50Scalp, setEnableNifty50Scalp] = useState(true);
   const [enableEarlyTrendExit, setEnableEarlyTrendExit] = useState(false);
   const [entryStartTimeIst, setEntryStartTimeIst] = useState<"09:25" | "09:30">("09:25");
 
@@ -113,8 +113,8 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           setCapitalTier(data.active_capital_tier);
           setAllocatedCapital(String(data.allocated_capital ?? 500000));
           setRiskPerTradePct(String(data.risk_per_trade_pct ?? 0.35));
-          setMinTradePrice(String(data.min_trade_price ?? 1000));
-          setMaxTradePrice(String(data.max_trade_price ?? 7000));
+          setMinTradePrice(String(data.min_stock_price ?? data.min_trade_price ?? 750));
+          setMaxTradePrice(String(data.max_stock_price ?? data.max_trade_price ?? 100000));
           setMinDailyAdrRupees(String(data.min_daily_adr_rupees ?? 10));
           setEnforceTop20Watchlist(data.enforce_top20_watchlist ?? false);
           setEnableProfitLock(data.enable_profit_lock ?? true);
@@ -127,7 +127,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           setEnablePartialBooking(data.enable_partial_booking ?? true);
           setEnableLunchVolumeFilter(data.enable_lunch_volume_filter ?? true);
           setEnableVisionFilter(data.enable_vision_filter ?? true);
-          setEnableNifty50Scalp(data.enable_nifty50_scalp ?? false);
+          setEnableNifty50Scalp(data.enable_nifty50_scalp ?? true);
           setEnableEarlyTrendExit(data.enable_early_trend_exit ?? false);
           setEntryStartTimeIst(data.entry_start_time_ist === "09:30" ? "09:30" : "09:25");
         } else {
@@ -183,10 +183,12 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
     }
     const parsedMinPrice = parseFloat(minTradePrice);
     if (!Number.isNaN(parsedMinPrice) && parsedMinPrice >= 0) {
+      payload.min_stock_price = parsedMinPrice;
       payload.min_trade_price = parsedMinPrice;
     }
     const parsedMaxPrice = parseFloat(maxTradePrice);
     if (!Number.isNaN(parsedMaxPrice) && parsedMaxPrice > 0) {
+      payload.max_stock_price = parsedMaxPrice;
       payload.max_trade_price = parsedMaxPrice;
     }
     const parsedMinAdr = parseFloat(minDailyAdrRupees);
@@ -463,11 +465,84 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Strategy & Execution Booster Toggles */}
+                  {/* Trading Strategies (Enable / Disable) */}
                   <div className="bg-slate-950/70 border border-cockpit-border rounded-xl p-4 space-y-3">
                     <div className="flex items-center justify-between">
                       <label className="text-[11px] font-bold text-cockpit-muted uppercase tracking-wider">
-                        Strategy Regimes & Profit Boosters (Persisted in .env)
+                        Trading Strategies (Enable / Disable)
+                      </label>
+                      <span className="text-[10px] text-cyan-400 font-mono">Persisted in .env</span>
+                    </div>
+                    <div className="space-y-2">
+                      {[
+                        {
+                          key: "enable_trend_strategy",
+                          label: "Trend Momentum",
+                          desc: "Joins strong 5-minute opening range breakouts aligned with sector momentum.",
+                          val: enableTrendStrategy,
+                          setter: setEnableTrendStrategy,
+                        },
+                        {
+                          key: "enable_mean_reversion_strategy",
+                          label: "Mean Reversion",
+                          desc: "Fades overextended intraday stretches back toward VWAP on low-ADX stocks.",
+                          val: enableMeanReversionStrategy,
+                          setter: setEnableMeanReversionStrategy,
+                        },
+                        {
+                          key: "enable_rvol_breakout_strategy",
+                          label: "High RVOL Breakout",
+                          desc: "Captures institutional volume surges (RVOL >= 2.0) breaking key intraday levels.",
+                          val: enableRvolBreakoutStrategy,
+                          setter: setEnableRvolBreakoutStrategy,
+                        },
+                        {
+                          key: "enable_gap_fill_strategy",
+                          label: "Morning Gap-Fill",
+                          desc: "Trades morning opening gaps (09:30–11:00 IST) reverting toward prior close.",
+                          val: enableGapFillStrategy,
+                          setter: setEnableGapFillStrategy,
+                        },
+                        {
+                          key: "enable_nifty50_scalp",
+                          label: "Quick Scalp (1m)",
+                          desc: "Fast 1-minute pullback scalps on liquid NIFTY 50 leaders.",
+                          val: enableNifty50Scalp,
+                          setter: setEnableNifty50Scalp,
+                        },
+                      ].map((item) => (
+                        <div
+                          key={item.key}
+                          className="p-2.5 rounded-lg bg-cockpit-surface border border-cockpit-border flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-white">{item.label}</div>
+                            <div className="text-[11px] text-slate-400 font-sans leading-snug">
+                              {item.desc}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => item.setter(!item.val)}
+                            aria-pressed={item.val}
+                            className={`px-3 py-1 rounded-full text-[11px] font-bold border shrink-0 transition ${
+                              item.val
+                                ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/50"
+                                : "bg-slate-800 text-slate-400 border-slate-700"
+                            }`}
+                          >
+                            {item.val ? "ON" : "OFF"}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Filters & Profit Boosters (Persisted in .env) */}
+                  <div className="bg-slate-950/70 border border-cockpit-border rounded-xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-bold text-cockpit-muted uppercase tracking-wider">
+                        Filters & Profit Boosters (Persisted in .env)
                       </label>
                       <span className="text-[10px] text-cyan-400 font-mono">Live Hot-Reload</span>
                     </div>
@@ -498,13 +573,12 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                       </div>
                     </div>
 
-                    {/* 7 Interactive ON/OFF Toggles with 1-line plain-English descriptions */}
                     <div className="space-y-2">
                       {[
                         {
                           key: "enforce_top20_watchlist",
                           label: "Restrict to Top-20 Nifty 50 Watchlist",
-                          desc: "When OFF (default), scans all 100 universe stocks priced ₹1,000–₹7,000; turn ON to trade strictly Top 20 Nifty 50 stocks.",
+                          desc: "When OFF (default), scans all 100 universe stocks within your Min–Max Stock Price band (₹750–₹1,00,000); turn ON for strictly Top 20 Nifty 50 stocks.",
                           val: enforceTop20Watchlist,
                           setter: setEnforceTop20Watchlist,
                         },
@@ -514,34 +588,6 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                           desc: "Arms at +₹5,000 (+1.0%). Before 11:30 IST with >=60% win rate, builds a +₹1,000 buffer to +₹6,000 then trades 0.5x size up to +₹7,500 while guarding a hard +₹5,000 floor; slower days lock a +₹4,500 trailing floor.",
                           val: enableProfitLock,
                           setter: setEnableProfitLock,
-                        },
-                        {
-                          key: "enable_trend_strategy",
-                          label: "Trend Momentum Strategy",
-                          desc: "Trades Opening Range breakouts above/below VWAP and EMA(200) confirmed by parent index trend.",
-                          val: enableTrendStrategy,
-                          setter: setEnableTrendStrategy,
-                        },
-                        {
-                          key: "enable_mean_reversion_strategy",
-                          label: "Mean Reversion Strategy",
-                          desc: "Fades extreme 1.5x ATR moves back toward VWAP inside CPR zones when the index is range-bound.",
-                          val: enableMeanReversionStrategy,
-                          setter: setEnableMeanReversionStrategy,
-                        },
-                        {
-                          key: "enable_rvol_breakout_strategy",
-                          label: "High-RVOL Breakout Strategy",
-                          desc: "Enters strong volume-surge breakouts outperforming their parent sector index by at least +0.4%.",
-                          val: enableRvolBreakoutStrategy,
-                          setter: setEnableRvolBreakoutStrategy,
-                        },
-                        {
-                          key: "enable_gap_fill_strategy",
-                          label: "Morning Gap-Fill Strategy (09:30–11:00 IST)",
-                          desc: "Fades 1.0%–2.5% exhausted overnight gaps back toward previous session close after OR break & VWAP confirmation.",
-                          val: enableGapFillStrategy,
-                          setter: setEnableGapFillStrategy,
                         },
                         {
                           key: "enable_profit_trade_manager",
@@ -570,13 +616,6 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                           desc: "Inspects the M5 candlestick chart PNG before order entry to veto obvious double-top or exhaustion traps.",
                           val: enableVisionFilter,
                           setter: setEnableVisionFilter,
-                        },
-                        {
-                          key: "enable_nifty50_scalp",
-                          label: "Parallel NIFTY 50 Quick Scalp (M1 VWAP Pullback)",
-                          desc: "Runs up to 5 isolated parallel slots (0.20% risk each) on liquid NIFTY 50 stocks >= ₹1,500 targeting +0.28% VWAP pullbacks.",
-                          val: enableNifty50Scalp,
-                          setter: setEnableNifty50Scalp,
                         },
                         {
                           key: "enable_early_trend_exit",
