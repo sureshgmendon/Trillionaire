@@ -151,6 +151,10 @@ class TrillionaireEngine:
 
         if hasattr(self.strategy_runner, "open_positions"):
             self.strategy_runner.open_positions = self.order_manager.open_positions
+        if hasattr(self.strategy_runner, "candle_aggregator") and getattr(self.strategy_runner, "candle_aggregator", None) is None:
+            self.strategy_runner.candle_aggregator = self.candle_aggregator
+        if hasattr(self.strategy_runner, "order_manager") and getattr(self.strategy_runner, "order_manager", None) is None:
+            self.strategy_runner.order_manager = self.order_manager
         if hasattr(self.nifty50_scalper, "open_positions"):
             self.nifty50_scalper.open_positions = self.order_manager.open_positions
         if getattr(self.order_manager, "candle_aggregator", None) is None:

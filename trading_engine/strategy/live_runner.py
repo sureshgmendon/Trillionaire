@@ -31,13 +31,14 @@ from trading_engine.core.event_bus import (
     EarlyExitEvent,
     EventBus,
     FunnelLogEvent,
+    PositionUpdatedEvent,
     RiskAlertEvent,
     SignalEvent,
     TickEvent,
     bus,
 )
 from trading_engine.data.anomaly_detector import AnomalyDetector
-from trading_engine.strategy.confidence import compute_trade_confidence
+from trading_engine.strategy.confidence import ConfidenceResult, compute_trade_confidence
 
 STOCK_PROFILES_DEFAULT_PATH = (
     Path(__file__).resolve().parents[2] / "research_lab" / "artifacts" / "stock_profiles.json"
@@ -104,12 +105,16 @@ class LiveStrategyRunner:
         anomaly_detector: Optional[AnomalyDetector] = None,
         profiles_path: Path = STOCK_PROFILES_DEFAULT_PATH,
         vision_filter: Optional[VisionTrapFilter] = None,
+        candle_aggregator: Optional[Any] = None,
+        order_manager: Optional[Any] = None,
     ):
         self.bus = event_bus or bus
         self.sentinel = sentinel_orchestrator or SentinelOrchestrator()
         self.anomaly_detector = anomaly_detector
         self.profiles_path = profiles_path
         self.vision_filter = vision_filter or VisionTrapFilter()
+        self.candle_aggregator = candle_aggregator
+        self.order_manager = order_manager
 
         # Stock profiles: tradingsymbol -> StockProfile
         self.profiles: Dict[str, StockProfile] = {}
@@ -140,6 +145,8 @@ class LiveStrategyRunner:
         self._index_ema_20: Dict[str, float] = {}
         self._stock_ema_20: Dict[str, float] = {}
         self._ema20_history: Dict[str, Deque[float]] = {}
+        self._tf_closes: Dict[Tuple[str, int], Deque[float]] = {}
+        self._tf_bucket_ts: Dict[Tuple[str, int], datetime] = {}
 
         # Latest ticks: symbol -> Tick
         self._latest_ticks: Dict[str, Tick] = {}
@@ -221,6 +228,127 @@ class LiveStrategyRunner:
         """Seeds 14-day Average Daily Range in INR for minimum swing gating and target scaling."""
         if adr_rupees > 0:
             self._daily_adr_rupees[symbol] = round(float(adr_rupees), 2)
+
+    def seed_timeframe_closes(self, symbol: str, interval_min: int, closes: List[float]) -> None:
+        """Seeds resampled closing prices (e.g., 30 for 30m, 60 for 1H) for live MACD confidence."""
+        dq: Deque[float] = deque(maxlen=300)
+        for c in closes:
+            dq.append(float(c))
+        self._tf_closes[(symbol, int(interval_min))] = dq
+
+    def _update_resampled_tf_closes(self, symbol: str, bar_ts: datetime, close_px: float) -> None:
+        """Maintains rolling 30m and 1H bucket closes directly from incoming bars."""
+        total_mins = bar_ts.hour * 60 + bar_ts.minute
+        open_mins = 9 * 60 + 15
+        for interval_min in (30, 60):
+            if total_mins >= open_mins:
+                bucket_mins = open_mins + ((total_mins - open_mins) // interval_min) * interval_min
+            else:
+                bucket_mins = (total_mins // interval_min) * interval_min
+            bucket_ts = bar_ts.replace(hour=bucket_mins // 60, minute=bucket_mins % 60, second=0, microsecond=0)
+            key = (symbol, interval_min)
+            dq = self._tf_closes.setdefault(key, deque(maxlen=300))
+            last_b = self._tf_bucket_ts.get(key)
+            if last_b == bucket_ts and dq:
+                dq[-1] = float(close_px)
+            else:
+                self._tf_bucket_ts[key] = bucket_ts
+                dq.append(float(close_px))
+
+    def _resolve_macd_alignment(self, symbol: str, side: Side) -> Tuple[Optional[bool], Optional[bool]]:
+        """Resolves live 30m and 1H MACD directional alignment for signal & open-position scoring."""
+        from trading_engine.strategy.nifty50_scalper import compute_macd
+
+        results: List[Optional[bool]] = []
+        for interval_min in (30, 60):
+            snap = None
+            closes = self._tf_closes.get((symbol, interval_min))
+            if closes and len(closes) >= 26:
+                snap = compute_macd(list(closes))
+            elif self.candle_aggregator is not None and hasattr(self.candle_aggregator, "get_macd"):
+                snap = self.candle_aggregator.get_macd(symbol, interval_min)
+            if snap is None:
+                results.append(None)
+            elif side == Side.BUY:
+                results.append(bool(snap.macd > snap.signal and snap.histogram >= snap.prev_histogram))
+            else:
+                results.append(bool(snap.macd < snap.signal and snap.histogram <= snap.prev_histogram))
+        return results[0], results[1]
+
+    def _compute_live_confidence(
+        self,
+        symbol: str,
+        side: Side,
+        candle: Candle,
+        cpr_range: Optional[Tuple[float, float]],
+        sector_aligned: Optional[bool],
+        check_macd: bool = False,
+    ) -> ConfidenceResult:
+        """Shared 5-factor confidence calculator for entry signals and open-position updates."""
+        ema_hist = self._ema20_history.get(symbol)
+        ema_curr = ema_hist[-1] if ema_hist else self._index_ema_20.get(symbol)
+        ema_prev = ema_hist[-2] if (ema_hist and len(ema_hist) >= 2) else None
+        m30_ok, m1h_ok = self._resolve_macd_alignment(symbol, side) if check_macd else (None, None)
+        return compute_trade_confidence(
+            side=side,
+            ltp=float(candle.close),
+            ema20_history=ema_hist,
+            ema20_curr=ema_curr,
+            ema20_prev=ema_prev,
+            cpr_bc=cpr_range[0] if cpr_range else None,
+            cpr_tc=cpr_range[1] if cpr_range else None,
+            ema200=float(candle.ema_200) if candle.ema_200 else None,
+            rvol=float(candle.rvol) if candle.rvol is not None else 0.0,
+            sector_aligned=sector_aligned,
+            macd_30m_aligned=m30_ok,
+            macd_1h_aligned=m1h_ok,
+        )
+
+    async def _refresh_open_position_confidence(self, symbol: str, candle: Candle) -> None:
+        """Recalculates live confidence score for an open position on each candle close."""
+        pos = self.open_positions.get(symbol) if self.open_positions else None
+        if pos is None:
+            return
+
+        profile = self.profiles.get(symbol)
+        parent_index = profile.parent_index if profile is not None else "NIFTY 50"
+        idx_candle = self._latest_candles.get((parent_index, Timeframe.M5))
+        sector_aligned: Optional[bool] = None
+        if idx_candle is not None:
+            idx_ref = float(idx_candle.vwap) if getattr(idx_candle, "vwap", None) else float(idx_candle.open)
+            if idx_ref > 0:
+                sector_aligned = (idx_candle.close >= idx_ref) if pos.side == Side.BUY else (idx_candle.close <= idx_ref)
+
+        cpr_b = self._cpr_levels.get(symbol)
+        conf_res = self._compute_live_confidence(
+            symbol=symbol,
+            side=pos.side,
+            candle=candle,
+            cpr_range=cpr_b,
+            sector_aligned=sector_aligned,
+            check_macd=True,
+        )
+        if pos.confidence == conf_res.confidence and pos.confidence_breakdown == conf_res.breakdown:
+            return
+
+        prev_pct = round(float(pos.confidence) * 100) if pos.confidence is not None else None
+        if self.order_manager is not None and hasattr(self.order_manager, "update_position_confidence"):
+            await self.order_manager.update_position_confidence(
+                symbol=symbol,
+                confidence=conf_res.confidence,
+                breakdown=conf_res.breakdown,
+                timestamp_ist=candle.timestamp_ist,
+            )
+        else:
+            pos.confidence = conf_res.confidence
+            pos.confidence_breakdown = conf_res.breakdown
+            await self.bus.publish(
+                PositionUpdatedEvent(symbol=symbol, position=pos, timestamp_ist=candle.timestamp_ist)
+            )
+        if prev_pct is not None and prev_pct != conf_res.score_pct:
+            logger.info(
+                f"[LIVE CONFIDENCE] {symbol} {pos.side.value}: {prev_pct}% -> {conf_res.score_pct}% ({conf_res.tier})"
+            )
 
     def _resolve_daily_adr_rupees(
         self,
@@ -395,6 +523,10 @@ class LiveStrategyRunner:
         else:
             self._index_ema_20[sym] = round(candle.close * alpha_20 + self._index_ema_20[sym] * (1.0 - alpha_20), 2)
         self._ema20_history.setdefault(sym, deque(maxlen=20)).append(float(self._index_ema_20[sym]))
+        self._update_resampled_tf_closes(sym, bar_ist_dt, float(candle.close))
+
+        # Dynamically recalculate live confidence on open positions on every M1/M5 candle close
+        await self._refresh_open_position_confidence(sym, candle)
 
         # Micro-strategies strictly evaluate on M5 interval
         if tf != Timeframe.M5:
@@ -659,19 +791,20 @@ class LiveStrategyRunner:
             signal.metadata["adr_sl_dist"] = sl_dist
             signal.metadata["adr_tp_dist"] = tp_dist
 
-            # Compute 5-factor conviction score (50% -> 100%)
+            # Compute 5-factor conviction score (50% -> 100%) across ALL strategies
             cpr_b = self._cpr_levels.get(sym)
-            ema_hist = self._ema20_history.get(sym)
-            conf_res = compute_trade_confidence(
+            dir_sector_aligned = bool(passed_sector)
+            if not dir_sector_aligned and idx_candle is not None:
+                idx_ref = float(idx_candle.vwap) if getattr(idx_candle, "vwap", None) else float(idx_candle.open)
+                if idx_ref > 0:
+                    dir_sector_aligned = (idx_candle.close > idx_ref) if signal.side == Side.BUY else (idx_candle.close < idx_ref)
+            conf_res = self._compute_live_confidence(
+                symbol=sym,
                 side=signal.side,
-                ltp=float(signal.entry_price),
-                ema20_history=ema_hist,
-                ema20_curr=self._index_ema_20.get(sym),
-                cpr_bc=cpr_b[0] if cpr_b else None,
-                cpr_tc=cpr_b[1] if cpr_b else None,
-                ema200=float(candle.ema_200) if candle.ema_200 else None,
-                rvol=float(candle.rvol) if candle.rvol is not None else 0.0,
-                sector_aligned=bool(passed_sector),
+                candle=candle,
+                cpr_range=cpr_b,
+                sector_aligned=dir_sector_aligned,
+                check_macd=False,
             )
             signal.confidence = conf_res.confidence
             signal.metadata["confidence_pct"] = conf_res.score_pct

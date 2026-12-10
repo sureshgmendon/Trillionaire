@@ -37,14 +37,25 @@ def compute_trade_confidence(
     ema200: Optional[float] = None,
     rvol: Optional[float] = None,
     sector_aligned: Optional[bool] = None,
+    macd_30m_aligned: Optional[bool] = None,
+    macd_1h_aligned: Optional[bool] = None,
 ) -> ConfidenceResult:
     """
-    Computes deterministic 50% -> 100% conviction score across 6 components (Base + 5 factors).
-    80%-100% classifies as HIGH conviction (full target runner, bypasses 1R partial booking
-    and early profit-lock cutoffs); 50%-79% classifies as STD conviction.
+    Computes deterministic conviction score across 6 components (Base + 5 factors).
+    At entry time (or when both 30m & 1H MACD agree), Base = 50% giving [50..100].
+    During live open-position recalculation, if 30m or 1H MACD weakens against the
+    trade direction, Base drops dynamically (35% mixed, 20% both flipped) so a
+    weakening trade can fall below 80% HIGH into STD management dynamically.
     """
     px = float(ltp or 0.0)
-    base_pts = 50
+    if macd_30m_aligned is None and macd_1h_aligned is None:
+        base_pts = 50
+    elif macd_30m_aligned is False and macd_1h_aligned is False:
+        base_pts = 20
+    elif macd_30m_aligned is False or macd_1h_aligned is False:
+        base_pts = 35
+    else:
+        base_pts = 50
 
     # Resolve current & 3-bar-ago EMA 20 to compute per-bar slope percentage
     hist = [float(v) for v in (ema20_history or []) if v is not None and float(v) > 0]
@@ -114,7 +125,8 @@ def compute_trade_confidence(
     sector_pts = 2 if sector_aligned else 0
     vol_sector_pts = vol_pts + sector_pts
 
-    total_pct = min(100, max(50, base_pts + slope_pts + cpr_pts + ema200_pts + cpr_width_pts + vol_sector_pts))
+    min_floor = 0 if base_pts < 50 else 50
+    total_pct = min(100, max(min_floor, base_pts + slope_pts + cpr_pts + ema200_pts + cpr_width_pts + vol_sector_pts))
     tier = "HIGH" if total_pct >= 80 else "STD"
     breakdown = {
         "base": base_pts,

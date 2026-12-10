@@ -99,7 +99,7 @@ class Settings(BaseSettings):
         description="Minimum stock share price (INR) alias for backward compatibility",
     )
     max_trade_price: float = Field(
-        default=100000.0,
+        default=7000.0,
         description="Maximum stock share price (INR) alias for backward compatibility",
     )
     min_daily_adr_rupees: float = Field(

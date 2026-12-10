@@ -405,4 +405,5 @@ export type TelemetryEnvelope =
   | { type: "ANOMALY"; timestamp_ist: string; payload: AnomalyAlert }
   | { type: "RISK"; timestamp_ist: string; payload: RiskAlert }
   | { type: "FUNNEL_LOG"; timestamp_ist: string; payload: FunnelLog }
+  | { type: "POSITION_UPDATED"; timestamp_ist: string; payload: Position }
   | { type: "SNAPSHOT"; timestamp_ist: string; payload: SnapshotPayload };

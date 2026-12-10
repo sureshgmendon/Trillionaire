@@ -30,6 +30,7 @@ from trading_engine.core.event_bus import (
     EarlyExitEvent,
     EventBus,
     OrderUpdateEvent,
+    PositionUpdatedEvent,
     RiskAlertEvent,
     TickEvent,
     bus,
@@ -752,12 +753,24 @@ class OrderManager:
             logger.debug(f"Exit skipped for {symbol}: Position not open")
             return None
 
+        pos = self.open_positions[symbol]
+        reason_upper = (reason or "").upper()
+        if (
+            ("PROFIT_LOCK" in reason_upper or "EARLY_TREND" in reason_upper)
+            and pos.confidence is not None
+            and float(pos.confidence) >= 0.80
+        ):
+            logger.info(
+                f"[HIGH CONVICTION EXEMPT] Skipped {reason} exit on {symbol} "
+                f"(Conf={float(pos.confidence) * 100:.0f}% >= 80%): OCO SL/TP remains active"
+            )
+            return None
+
         if symbol in self._exiting_symbols:
             logger.debug(f"Exit already in progress for {symbol}")
             return None
 
         self._exiting_symbols.add(symbol)
-        pos = self.open_positions[symbol]
 
         # 1. Cancel any paired pending OCO SL/Target legs before squaring off
         await self.cancel_pending_exit_orders(symbol)
@@ -1127,6 +1140,12 @@ class OrderManager:
         pos = self.open_positions.get(symbol)
         if pos is None or qty_to_book <= 0 or qty_to_book >= pos.quantity or pos.partial_booked:
             return None
+        if pos.confidence is not None and float(pos.confidence) >= 0.80:
+            logger.info(
+                f"[HIGH CONVICTION EXEMPT] Skipped +1R 50% partial booking on {symbol} "
+                f"(Conf={float(pos.confidence) * 100:.0f}% >= 80%)"
+            )
+            return None
 
         pos.partial_booked = True
         exit_side = Side.SELL if pos.side == Side.BUY else Side.BUY
@@ -1191,6 +1210,8 @@ class OrderManager:
         sym = candle.tradingsymbol
         pos = self.open_positions.get(sym)
         if pos is None:
+            return None
+        if pos.confidence is not None and float(pos.confidence) >= 0.80:
             return None
 
         entry = float(pos.average_entry_price)
@@ -1302,11 +1323,12 @@ class OrderManager:
                 self._tp_sl_lock_level.pop(sym, None)
                 sl_changed = True
 
-        # Tick-level Profit-Only halfway SL trailing for NIFTY50_SCALP (once gain >= 50% to target)
+        # Tick-level Profit-Only halfway SL trailing for STD NIFTY50_SCALP (<80% confidence)
         if (
             pos.strategy_name == "NIFTY50_SCALP"
             and getattr(settings, "enable_profit_trade_manager", True)
             and not pos.halfway_sl_stepped
+            and not (pos.confidence is not None and float(pos.confidence) >= 0.80)
         ):
             orig_tp = float(pos.original_target_price or self._initial_tp.get(sym) or pos.target_price)
             tp_dist = (orig_tp - pos.average_entry_price) if is_long else (pos.average_entry_price - orig_tp)
@@ -1378,3 +1400,47 @@ class OrderManager:
             )
             await self.exit_position(sym, reason="TARGET_HIT", tick=tick)
             return
+
+    async def update_position_confidence(
+        self,
+        symbol: str,
+        confidence: float,
+        breakdown: Optional[Dict[str, Any]],
+        timestamp_ist: Optional[datetime] = None,
+    ) -> bool:
+        """
+        Updates an open position's live dynamic confidence score & breakdown,
+        syncs linked entry/active orders so Open/Executed/P&L tabs reflect it,
+        and emits PositionUpdatedEvent for real-time WebSocket broadcast.
+        """
+        pos = self.open_positions.get(symbol)
+        if pos is None:
+            return False
+
+        new_conf = round(float(confidence), 2)
+        if pos.confidence == new_conf and pos.confidence_breakdown == breakdown:
+            return False
+
+        pos.confidence = new_conf
+        pos.confidence_breakdown = dict(breakdown) if breakdown is not None else None
+        self._entry_confidence[symbol] = new_conf
+        self._entry_confidence_breakdown[symbol] = pos.confidence_breakdown
+
+        pending_statuses = {
+            OrderStatus.OPEN,
+            OrderStatus.TRIGGER_PENDING,
+            OrderStatus.PENDING_NEW,
+            OrderStatus.PARTIALLY_FILLED,
+        }
+        ts = timestamp_ist or datetime.now(IST_TZ)
+        for oid, ord_obj in list(self.orders.items()):
+            if ord_obj.tradingsymbol != symbol:
+                continue
+            if oid == pos.entry_order_id or ord_obj.status in pending_statuses:
+                ord_obj.confidence = new_conf
+                ord_obj.confidence_breakdown = pos.confidence_breakdown
+                self._persist_order_to_redis(ord_obj)
+
+        self._notify_state_change()
+        await self.bus.publish(PositionUpdatedEvent(symbol=symbol, position=pos, timestamp_ist=ts))
+        return True

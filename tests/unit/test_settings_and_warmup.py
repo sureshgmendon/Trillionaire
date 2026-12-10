@@ -196,7 +196,7 @@ def test_100_stock_universe_and_profiles():
         assert idx in benchmark_indices, f"Index {idx} must be present in sector_map.yaml"
 
     stocks = data.get("stocks", [])
-    assert len(stocks) == 100, f"Expected exactly 100 tracked stocks, found {len(stocks)}"
+    assert len(stocks) == 64, f"Expected exactly 64 tracked >= Rs.750 stocks, found {len(stocks)}"
 
     # Validate stock_profiles.json
     profiles_json = Path("research_lab/artifacts/stock_profiles.json")
@@ -205,14 +205,15 @@ def test_100_stock_universe_and_profiles():
     with open(profiles_json, "r", encoding="utf-8") as f:
         profiles_data = json.load(f)
 
-    assert len(profiles_data) == 100, f"Expected 100 profiles in stock_profiles.json, found {len(profiles_data)}"
+    assert len(profiles_data) == 64, f"Expected 64 profiles in stock_profiles.json, found {len(profiles_data)}"
     profile_syms = {p["tradingsymbol"] for p in profiles_data}
     assert "UNITDSPR" in profile_syms, "Renamed symbol UNITDSPR must be present in stock_profiles.json"
     assert "LTM" in profile_syms, "Renamed symbol LTM must be present in stock_profiles.json"
-    assert "TMPV" in profile_syms, "Demerged symbol TMPV must be present in stock_profiles.json"
+    for sub_750 in ("ITC", "ONGC", "GAIL", "PNB", "PETRONET", "NTPC", "NHPC", "TMPV", "WIPRO", "KOTAKBANK"):
+        assert sub_750 not in profile_syms, f"Sub-Rs.750 stock {sub_750} must be excluded"
     assert "MCDOWELL-N" not in profile_syms, "Legacy symbol MCDOWELL-N must not be in stock_profiles.json"
     assert "LTIM" not in profile_syms, "Legacy symbol LTIM must not be in stock_profiles.json"
-    assert "TATAMOTORS" not in profile_syms, "Demerged symbol TATAMOTORS must be replaced by TMPV in stock_profiles.json"
+    assert "TATAMOTORS" not in profile_syms, "Legacy symbol TATAMOTORS must not be in stock_profiles.json"
 
 
 # ==============================================================================

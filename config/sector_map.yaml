@@ -69,15 +69,6 @@ stocks:
     adr_pct: 2.15
     min_rvol_threshold: 1.8
 
-  - tradingsymbol: "KOTAKBANK"
-    instrument_token: 492033
-    parent_index: "NIFTY BANK"
-    index_token: 260105
-    cluster_regime: "MEAN_REVERSION"
-    beta_5y: 0.94
-    adr_pct: 1.65
-    min_rvol_threshold: 1.35
-
   - tradingsymbol: "AXISBANK"
     instrument_token: 1510401
     parent_index: "NIFTY BANK"
@@ -96,42 +87,6 @@ stocks:
     adr_pct: 2.65
     min_rvol_threshold: 1.75
 
-  - tradingsymbol: "BANKBARODA"
-    instrument_token: 1195009
-    parent_index: "NIFTY BANK"
-    index_token: 260105
-    cluster_regime: "TREND_MOMENTUM"
-    beta_5y: 1.45
-    adr_pct: 2.50
-    min_rvol_threshold: 1.60
-
-  - tradingsymbol: "PNB"
-    instrument_token: 2730497
-    parent_index: "NIFTY BANK"
-    index_token: 260105
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.60
-    adr_pct: 3.10
-    min_rvol_threshold: 1.85
-
-  - tradingsymbol: "FEDERALBNK"
-    instrument_token: 261889
-    parent_index: "NIFTY BANK"
-    index_token: 260105
-    cluster_regime: "TREND_MOMENTUM"
-    beta_5y: 1.25
-    adr_pct: 2.20
-    min_rvol_threshold: 1.50
-
-  - tradingsymbol: "IDFCFIRSTB"
-    instrument_token: 2863105
-    parent_index: "NIFTY BANK"
-    index_token: 260105
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.40
-    adr_pct: 2.75
-    min_rvol_threshold: 1.70
-
   - tradingsymbol: "AUBANK"
     instrument_token: 5436929
     parent_index: "NIFTY BANK"
@@ -140,33 +95,6 @@ stocks:
     beta_5y: 1.15
     adr_pct: 2.40
     min_rvol_threshold: 1.40
-
-  - tradingsymbol: "BANDHANBNK"
-    instrument_token: 579329
-    parent_index: "NIFTY BANK"
-    index_token: 260105
-    cluster_regime: "MEAN_REVERSION"
-    beta_5y: 1.35
-    adr_pct: 2.90
-    min_rvol_threshold: 1.55
-
-  - tradingsymbol: "CANBK"
-    instrument_token: 2763265
-    parent_index: "NIFTY BANK"
-    index_token: 260105
-    cluster_regime: "TREND_MOMENTUM"
-    beta_5y: 1.50
-    adr_pct: 2.60
-    min_rvol_threshold: 1.65
-
-  - tradingsymbol: "UNIONBANK"
-    instrument_token: 2752769
-    parent_index: "NIFTY BANK"
-    index_token: 260105
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.55
-    adr_pct: 3.00
-    min_rvol_threshold: 1.80
 
   # ---------------------------------------------------------------------------
   # 2. NIFTY IT Sector (10 Stocks)
@@ -197,15 +125,6 @@ stocks:
     beta_5y: 0.91
     adr_pct: 1.70
     min_rvol_threshold: 1.5
-
-  - tradingsymbol: "WIPRO"
-    instrument_token: 969473
-    parent_index: "NIFTY IT"
-    index_token: 259849
-    cluster_regime: "MEAN_REVERSION"
-    beta_5y: 0.89
-    adr_pct: 1.80
-    min_rvol_threshold: 1.35
 
   - tradingsymbol: "TECHM"
     instrument_token: 3465729
@@ -264,15 +183,6 @@ stocks:
   # ---------------------------------------------------------------------------
   # 3. NIFTY AUTO Sector (13 Stocks)
   # ---------------------------------------------------------------------------
-  - tradingsymbol: "TMPV"
-    instrument_token: 884737
-    parent_index: "NIFTY AUTO"
-    index_token: 263433
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.62
-    adr_pct: 2.75
-    min_rvol_threshold: 1.8
-
   - tradingsymbol: "M&M"
     instrument_token: 519937
     parent_index: "NIFTY AUTO"
@@ -336,15 +246,6 @@ stocks:
     adr_pct: 2.45
     min_rvol_threshold: 1.75
 
-  - tradingsymbol: "MOTHERSON"
-    instrument_token: 1076225
-    parent_index: "NIFTY AUTO"
-    index_token: 263433
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.42
-    adr_pct: 2.80
-    min_rvol_threshold: 1.80
-
   - tradingsymbol: "BALKRISIND"
     instrument_token: 85761
     parent_index: "NIFTY AUTO"
@@ -353,15 +254,6 @@ stocks:
     beta_5y: 1.05
     adr_pct: 2.15
     min_rvol_threshold: 1.40
-
-  - tradingsymbol: "ASHOKLEY"
-    instrument_token: 54273
-    parent_index: "NIFTY AUTO"
-    index_token: 263433
-    cluster_regime: "TREND_MOMENTUM"
-    beta_5y: 1.30
-    adr_pct: 2.50
-    min_rvol_threshold: 1.65
 
   - tradingsymbol: "BOSCHLTD"
     instrument_token: 558337
@@ -474,15 +366,6 @@ stocks:
     adr_pct: 1.75
     min_rvol_threshold: 1.35
 
-  - tradingsymbol: "BIOCON"
-    instrument_token: 2911489
-    parent_index: "NIFTY PHARMA"
-    index_token: 262409
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.20
-    adr_pct: 2.50
-    min_rvol_threshold: 1.75
-
   - tradingsymbol: "GLENMARK"
     instrument_token: 1895937
     parent_index: "NIFTY PHARMA"
@@ -513,69 +396,6 @@ stocks:
     adr_pct: 1.90
     min_rvol_threshold: 1.5
 
-  - tradingsymbol: "NTPC"
-    instrument_token: 2977281
-    parent_index: "NIFTY ENERGY"
-    index_token: 261641
-    cluster_regime: "TREND_MOMENTUM"
-    beta_5y: 0.98
-    adr_pct: 1.85
-    min_rvol_threshold: 1.5
-
-  - tradingsymbol: "POWERGRID"
-    instrument_token: 3834113
-    parent_index: "NIFTY ENERGY"
-    index_token: 261641
-    cluster_regime: "MEAN_REVERSION"
-    beta_5y: 0.72
-    adr_pct: 1.55
-    min_rvol_threshold: 1.35
-
-  - tradingsymbol: "ONGC"
-    instrument_token: 633601
-    parent_index: "NIFTY ENERGY"
-    index_token: 261641
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.25
-    adr_pct: 2.30
-    min_rvol_threshold: 1.8
-
-  - tradingsymbol: "BPCL"
-    instrument_token: 134657
-    parent_index: "NIFTY ENERGY"
-    index_token: 261641
-    cluster_regime: "TREND_MOMENTUM"
-    beta_5y: 1.12
-    adr_pct: 2.10
-    min_rvol_threshold: 1.55
-
-  - tradingsymbol: "COALINDIA"
-    instrument_token: 5215745
-    parent_index: "NIFTY ENERGY"
-    index_token: 261641
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.10
-    adr_pct: 2.05
-    min_rvol_threshold: 1.65
-
-  - tradingsymbol: "IOC"
-    instrument_token: 415745
-    parent_index: "NIFTY ENERGY"
-    index_token: 261641
-    cluster_regime: "TREND_MOMENTUM"
-    beta_5y: 1.05
-    adr_pct: 2.15
-    min_rvol_threshold: 1.50
-
-  - tradingsymbol: "TATAPOWER"
-    instrument_token: 877057
-    parent_index: "NIFTY ENERGY"
-    index_token: 261641
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.45
-    adr_pct: 2.75
-    min_rvol_threshold: 1.80
-
   - tradingsymbol: "ADANIGREEN"
     instrument_token: 912129
     parent_index: "NIFTY ENERGY"
@@ -585,63 +405,9 @@ stocks:
     adr_pct: 3.50
     min_rvol_threshold: 1.85
 
-  - tradingsymbol: "ADANIPOWER"
-    instrument_token: 4451329
-    parent_index: "NIFTY ENERGY"
-    index_token: 261641
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.70
-    adr_pct: 3.65
-    min_rvol_threshold: 1.90
-
-  - tradingsymbol: "GAIL"
-    instrument_token: 1207553
-    parent_index: "NIFTY ENERGY"
-    index_token: 261641
-    cluster_regime: "TREND_MOMENTUM"
-    beta_5y: 1.10
-    adr_pct: 2.20
-    min_rvol_threshold: 1.55
-
-  - tradingsymbol: "OIL"
-    instrument_token: 4464129
-    parent_index: "NIFTY ENERGY"
-    index_token: 261641
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.35
-    adr_pct: 2.80
-    min_rvol_threshold: 1.75
-
-  - tradingsymbol: "PETRONET"
-    instrument_token: 2905857
-    parent_index: "NIFTY ENERGY"
-    index_token: 261641
-    cluster_regime: "MEAN_REVERSION"
-    beta_5y: 0.85
-    adr_pct: 1.80
-    min_rvol_threshold: 1.35
-
-  - tradingsymbol: "NHPC"
-    instrument_token: 4454401
-    parent_index: "NIFTY ENERGY"
-    index_token: 261641
-    cluster_regime: "TREND_MOMENTUM"
-    beta_5y: 1.15
-    adr_pct: 2.60
-    min_rvol_threshold: 1.60
-
   # ---------------------------------------------------------------------------
   # 6. NIFTY FMCG Sector (12 Stocks)
   # ---------------------------------------------------------------------------
-  - tradingsymbol: "ITC"
-    instrument_token: 424961
-    parent_index: "NIFTY FMCG"
-    index_token: 261897
-    cluster_regime: "MEAN_REVERSION"
-    beta_5y: 0.65
-    adr_pct: 1.40
-    min_rvol_threshold: 1.30
-
   - tradingsymbol: "HINDUNILVR"
     instrument_token: 356865
     parent_index: "NIFTY FMCG"
@@ -678,15 +444,6 @@ stocks:
     adr_pct: 1.80
     min_rvol_threshold: 1.45
 
-  - tradingsymbol: "DABUR"
-    instrument_token: 197633
-    parent_index: "NIFTY FMCG"
-    index_token: 261897
-    cluster_regime: "MEAN_REVERSION"
-    beta_5y: 0.60
-    adr_pct: 1.45
-    min_rvol_threshold: 1.30
-
   - tradingsymbol: "GODREJCP"
     instrument_token: 2585345
     parent_index: "NIFTY FMCG"
@@ -704,15 +461,6 @@ stocks:
     beta_5y: 0.58
     adr_pct: 1.50
     min_rvol_threshold: 1.30
-
-  - tradingsymbol: "VBL"
-    instrument_token: 4843777
-    parent_index: "NIFTY FMCG"
-    index_token: 261897
-    cluster_regime: "TREND_MOMENTUM"
-    beta_5y: 1.15
-    adr_pct: 2.25
-    min_rvol_threshold: 1.60
 
   - tradingsymbol: "COLPAL"
     instrument_token: 3876097
@@ -744,15 +492,6 @@ stocks:
   # ---------------------------------------------------------------------------
   # 7. NIFTY METAL Sector (9 Stocks)
   # ---------------------------------------------------------------------------
-  - tradingsymbol: "TATASTEEL"
-    instrument_token: 895745
-    parent_index: "NIFTY METAL"
-    index_token: 263689
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.45
-    adr_pct: 2.60
-    min_rvol_threshold: 1.8
-
   - tradingsymbol: "JSWSTEEL"
     instrument_token: 3001089
     parent_index: "NIFTY METAL"
@@ -771,15 +510,6 @@ stocks:
     adr_pct: 2.70
     min_rvol_threshold: 1.75
 
-  - tradingsymbol: "VEDL"
-    instrument_token: 784129
-    parent_index: "NIFTY METAL"
-    index_token: 263689
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.55
-    adr_pct: 2.95
-    min_rvol_threshold: 1.85
-
   - tradingsymbol: "JINDALSTEL"
     instrument_token: 1723649
     parent_index: "NIFTY METAL"
@@ -788,42 +518,6 @@ stocks:
     beta_5y: 1.60
     adr_pct: 3.10
     min_rvol_threshold: 1.85
-
-  - tradingsymbol: "NMDC"
-    instrument_token: 3924993
-    parent_index: "NIFTY METAL"
-    index_token: 263689
-    cluster_regime: "TREND_MOMENTUM"
-    beta_5y: 1.30
-    adr_pct: 2.65
-    min_rvol_threshold: 1.65
-
-  - tradingsymbol: "SAIL"
-    instrument_token: 758529
-    parent_index: "NIFTY METAL"
-    index_token: 263689
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.65
-    adr_pct: 3.30
-    min_rvol_threshold: 1.90
-
-  - tradingsymbol: "NATIONALUM"
-    instrument_token: 1629185
-    parent_index: "NIFTY METAL"
-    index_token: 263689
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.48
-    adr_pct: 2.90
-    min_rvol_threshold: 1.75
-
-  - tradingsymbol: "HINDZINC"
-    instrument_token: 364545
-    parent_index: "NIFTY METAL"
-    index_token: 263689
-    cluster_regime: "TREND_MOMENTUM"
-    beta_5y: 1.20
-    adr_pct: 2.40
-    min_rvol_threshold: 1.55
 
   # ---------------------------------------------------------------------------
   # 8. NIFTY 50 Diversified & Services (15 Stocks)
@@ -927,15 +621,6 @@ stocks:
     adr_pct: 1.70
     min_rvol_threshold: 1.35
 
-  - tradingsymbol: "HDFCLIFE"
-    instrument_token: 119553
-    parent_index: "NIFTY 50"
-    index_token: 256265
-    cluster_regime: "MEAN_REVERSION"
-    beta_5y: 0.90
-    adr_pct: 1.80
-    min_rvol_threshold: 1.35
-
   - tradingsymbol: "SHREECEM"
     instrument_token: 794369
     parent_index: "NIFTY 50"
@@ -954,11 +639,3 @@ stocks:
     adr_pct: 2.20
     min_rvol_threshold: 1.55
 
-  - tradingsymbol: "BEL"
-    instrument_token: 98049
-    parent_index: "NIFTY 50"
-    index_token: 256265
-    cluster_regime: "HIGH_RVOL_BREAKOUT"
-    beta_5y: 1.35
-    adr_pct: 2.70
-    min_rvol_threshold: 1.75

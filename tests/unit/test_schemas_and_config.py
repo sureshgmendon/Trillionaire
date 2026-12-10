@@ -353,13 +353,13 @@ def test_sector_map_loading():
     assert "NIFTY ENERGY" in indices
 
     stocks = sector_data["stocks"]
-    assert len(stocks) == 100, f"Expected 100 stocks in sector_map.yaml, found {len(stocks)}"
+    assert len(stocks) == 64, f"Expected 64 stocks >= Rs.750 in sector_map.yaml, found {len(stocks)}"
 
     tracked_symbols = settings.get_tracked_symbols()
-    assert len(tracked_symbols) == 100
+    assert len(tracked_symbols) == 64
     expected_symbols = [
         "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "SBIN",
-        "TMPV", "M&M", "SUNPHARMA", "LT", "BHARTIARTL", "ITC"
+        "M&M", "SUNPHARMA", "LT", "BHARTIARTL", "BAJAJFINSV",
     ]
     for sym in expected_symbols:
         assert sym in tracked_symbols, f"Expected {sym} to be present in tracked symbols"

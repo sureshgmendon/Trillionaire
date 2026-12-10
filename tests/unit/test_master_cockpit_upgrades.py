@@ -53,7 +53,7 @@ def test_sector_map_zero_duplicate_tokens():
         assert tok not in tokens, f"Duplicate index token {tok} shared by {idx_name} and {tokens[tok]}"
         tokens[tok] = idx_name
 
-    assert len(stocks) == 100
+    assert len(stocks) == 64
 
 
 @pytest.mark.asyncio

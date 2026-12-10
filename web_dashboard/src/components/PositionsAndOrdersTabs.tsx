@@ -234,71 +234,95 @@ const ConfidencePill: React.FC<{
   const scorePct = Math.round(confidence <= 1 ? confidence * 100 : confidence);
   const tier = scorePct >= 80 ? "HIGH" : "STD";
   const isHigh = tier === "HIGH";
-  const isPinned = openPopoverId === id;
+  const isOpen = openPopoverId === id;
 
   return (
-    <span className="relative inline-flex items-center group/conf">
+    <span
+      data-conf-popover-id={id}
+      className="relative inline-flex items-center"
+    >
       <button
         type="button"
+        aria-expanded={isOpen}
+        aria-haspopup="dialog"
         onClick={(e) => {
           e.stopPropagation();
           setOpenPopoverId((prev) => (prev === id ? null : id));
         }}
-        title="Click or hover to inspect 5-factor conviction breakdown"
-        className={`px-1.5 py-0.2 rounded text-[9px] font-bold tracking-tight border transition cursor-pointer ${
+        title="Tap or click to inspect 5-factor conviction breakdown"
+        className={`px-1.5 py-0.2 rounded text-[9px] font-bold tracking-tight border transition cursor-pointer touch-manipulation ${
           isHigh
             ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
             : "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"
-        }`}
+        } ${isOpen ? "ring-1 ring-white/40" : ""}`}
       >
         {scorePct}% {tier}
       </button>
 
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className={`${
-          isPinned ? "block" : "hidden group-hover/conf:block"
-        } absolute left-0 top-full mt-1 z-50 w-56 rounded-lg bg-slate-950 border border-slate-700 shadow-2xl p-2.5 text-[10px] font-mono text-slate-200 whitespace-normal`}
-      >
-        <div className="flex items-center justify-between border-b border-slate-800 pb-1 mb-1.5">
-          <span className="font-bold text-white uppercase tracking-wider">Conviction Breakdown</span>
-          <span className={`font-bold ${isHigh ? "text-emerald-300" : "text-cyan-300"}`}>
-            {scorePct}% {tier}
-          </span>
+      {isOpen && (
+        <div
+          role="dialog"
+          aria-label="Conviction Breakdown"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          className="absolute left-0 top-full mt-1.5 z-50 w-60 rounded-lg bg-slate-950 border border-slate-700 shadow-2xl p-2.5 text-[10px] font-mono text-slate-200 whitespace-normal"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5 mb-1.5">
+            <div className="flex items-center space-x-1.5 min-w-0">
+              <span className="font-bold text-white uppercase tracking-wider truncate">
+                Conviction
+              </span>
+              <span className={`font-bold ${isHigh ? "text-emerald-300" : "text-cyan-300"}`}>
+                {scorePct}% {tier}
+              </span>
+            </div>
+            <button
+              type="button"
+              aria-label="Close confidence breakdown"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpenPopoverId(null);
+              }}
+              className="p-1 -mr-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition touch-manipulation flex-shrink-0"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {breakdown ? (
+            <div className="space-y-1 text-[10px]">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Base (30m+1H MACD)</span>
+                <span className="text-white font-semibold">+{breakdown.base ?? 50}%</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">EMA 20 Slope (3-bar)</span>
+                <span className="text-emerald-300">+{breakdown.ema20_slope ?? 0}%</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">EMA 20 vs CPR</span>
+                <span className="text-emerald-300">+{breakdown.ema20_cpr ?? 0}%</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">EMA 200 Alignment</span>
+                <span className="text-emerald-300">+{breakdown.ema200_align ?? 0}%</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">CPR Width</span>
+                <span className="text-emerald-300">+{breakdown.cpr_width ?? 0}%</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">RVOL & Sector</span>
+                <span className="text-emerald-300">+{breakdown.volume_sector ?? 0}%</span>
+              </div>
+            </div>
+          ) : (
+            <div className="text-slate-400 text-[10px]">
+              Conviction score {scorePct}% ({isHigh ? "Full target runner enabled" : "Standard 1R partial + trailing"}).
+            </div>
+          )}
         </div>
-        {breakdown ? (
-          <div className="space-y-1 text-[10px]">
-            <div className="flex justify-between">
-              <span className="text-slate-400">Base (30m+1H MACD)</span>
-              <span className="text-white font-semibold">+{breakdown.base ?? 50}%</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">EMA 20 Slope (3-bar)</span>
-              <span className="text-emerald-300">+{breakdown.ema20_slope ?? 0}%</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">EMA 20 vs CPR</span>
-              <span className="text-emerald-300">+{breakdown.ema20_cpr ?? 0}%</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">EMA 200 Alignment</span>
-              <span className="text-emerald-300">+{breakdown.ema200_align ?? 0}%</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">CPR Width</span>
-              <span className="text-emerald-300">+{breakdown.cpr_width ?? 0}%</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">RVOL & Sector</span>
-              <span className="text-emerald-300">+{breakdown.volume_sector ?? 0}%</span>
-            </div>
-          </div>
-        ) : (
-          <div className="text-slate-400 text-[10px]">
-            Conviction score {scorePct}% ({isHigh ? "Full target runner enabled" : "Standard 1R partial + trailing"}).
-          </div>
-        )}
-      </div>
+      )}
     </span>
   );
 };
@@ -338,15 +362,48 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!openConfPopoverId) return;
+
+    const handleOutsideEvent = (e: Event) => {
+      const target = e.target;
+      if (target instanceof Element) {
+        const container = target.closest("[data-conf-popover-id]");
+        if (container && container.getAttribute("data-conf-popover-id") === openConfPopoverId) {
+          return;
+        }
+      }
+      setOpenConfPopoverId(null);
+    };
+
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpenConfPopoverId(null);
+      }
+    };
+
+    document.addEventListener("pointerdown", handleOutsideEvent, true);
+    document.addEventListener("touchstart", handleOutsideEvent, true);
+    document.addEventListener("mousedown", handleOutsideEvent, true);
+    document.addEventListener("keydown", handleEscape, true);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutsideEvent, true);
+      document.removeEventListener("touchstart", handleOutsideEvent, true);
+      document.removeEventListener("mousedown", handleOutsideEvent, true);
+      document.removeEventListener("keydown", handleEscape, true);
+    };
+  }, [openConfPopoverId]);
+
+  useEffect(() => {
     if (!isExpanded) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (openConfPopoverId) return;
         setIsExpanded(false);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isExpanded]);
+  }, [isExpanded, openConfPopoverId]);
 
   // ---------------------------------------------------------------------------
   // Tab 1: OPEN (Pending Orders Only: OPEN, TRIGGER PENDING, PENDING_NEW)

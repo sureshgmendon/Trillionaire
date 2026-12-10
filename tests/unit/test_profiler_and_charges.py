@@ -179,7 +179,7 @@ def test_stock_profiles_artifact_validity():
     assert STOCK_PROFILES_PATH.exists(), f"Missing required artifact: {STOCK_PROFILES_PATH}"
 
     profiles = StockProfiler.load_profiles(STOCK_PROFILES_PATH)
-    assert len(profiles) == 100, f"Expected 100 profiles, found {len(profiles)}"
+    assert len(profiles) == 64, f"Expected 64 profiles >= Rs.750, found {len(profiles)}"
 
     for p in profiles:
         assert isinstance(p, StockProfile)
@@ -199,5 +199,6 @@ def test_stock_profiles_artifact_validity():
     assert "RELIANCE" in symbols
     assert "TCS" in symbols
     assert "HDFCBANK" in symbols
-    assert "TMPV" in symbols
+    assert "M&M" in symbols
+    assert "TMPV" not in symbols
     assert "SUNPHARMA" in symbols

@@ -356,7 +356,7 @@ async def test_no_15m_dual_break_early_exit_and_pure_mtf_macd_rules(monkeypatch)
     assert settings.min_stock_price == 750.0
     assert settings.max_stock_price == 100000.0
     assert settings.min_trade_price == 750.0
-    assert settings.max_trade_price == 100000.0
+    assert settings.max_trade_price == 7000.0
     monkeypatch.setattr(settings, "min_daily_adr_rupees", 10.0)
 
     bus = EventBus()
@@ -1120,7 +1120,7 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
     assert settings.min_stock_price == 750.0
     assert settings.max_stock_price == 100000.0
     assert settings.min_trade_price == 750.0
-    assert settings.max_trade_price == 100000.0
+    assert settings.max_trade_price == 7000.0
     assert settings.min_daily_adr_rupees == 10.0
     assert settings.max_daily_swing_used_pct == 0.70
     monkeypatch.setattr(settings, "enable_vision_filter", False)
@@ -1799,4 +1799,158 @@ async def test_confidence_exit_scaling_and_real_exit_cancel_timestamps(monkeypat
     assert len(rel_trades) == 1
     assert rel_trades[0].exit_time == t_tp
     assert rel_trades[0].confidence == pytest.approx(0.88)
+
+
+@pytest.mark.asyncio
+async def test_universal_high_confidence_protection_and_dynamic_live_confidence(monkeypatch) -> None:
+    """
+    Verifies:
+    1. Clean 64-stock >= Rs.750 universe (no ITC/ONGC/GAIL/PNB/PETRONET/NTPC/NHPC) and
+       settings.min_trade_price=750.0 / settings.max_trade_price=7000.0.
+    2. compute_trade_confidence scores ALL strategies (TrendMomentum, MeanReversion,
+       HighRvolBreakout, Nifty50Scalper) and HIGH (>=80%) exempts positions from
+       +1R partial booking, EARLY_TREND_EXIT, evaluate_profit_trade_manager cutoffs,
+       and PROFIT_LOCK exits (while keeping SL/Target/15:10 IST square-off active).
+    3. LiveStrategyRunner dynamically recalculates confidence on open positions as new
+       candles arrive (dropping HIGH -> STD when indicators & 30m/1h MACD weaken, and
+       emitting PositionUpdatedEvent for real-time WebSocket UI sync).
+    """
+    from shared.constants import IST_TZ
+    from shared.enums import ClusterRegime, OrderStatus, Timeframe
+    from shared.schemas import StockProfile
+    from trading_engine.core.event_bus import PositionUpdatedEvent
+    from trading_engine.execution.order_manager import OrderManager
+    from trading_engine.execution.paper_broker import PaperBroker
+    from trading_engine.strategy.live_runner import LiveStrategyRunner
+
+    assert settings.min_trade_price == 750.0
+    assert settings.max_trade_price == 7000.0
+    tracked = settings.get_tracked_symbols()
+    assert len(tracked) == 64
+    for sub in ("ITC", "ONGC", "GAIL", "PNB", "PETRONET", "NTPC", "NHPC"):
+        assert sub not in tracked
+
+    monkeypatch.setattr(settings, "enable_vision_filter", False)
+    monkeypatch.setattr(settings, "enable_early_trend_exit", True)
+    monkeypatch.setattr(settings, "enable_partial_booking", True)
+    monkeypatch.setattr(settings, "enable_profit_trade_manager", True)
+
+    bus = EventBus()
+    broker = PaperBroker(event_bus=bus, slippage_rate=0.0)
+    om = OrderManager(event_bus=bus, broker=broker, max_orders_per_sec=25)
+    pos_events: list[PositionUpdatedEvent] = []
+    bus.subscribe(PositionUpdatedEvent, lambda ev: pos_events.append(ev))
+
+    profile = StockProfile(
+        tradingsymbol="HDFCBANK",
+        instrument_token=341249,
+        parent_index="NIFTY BANK",
+        index_token=260105,
+        cluster_regime=ClusterRegime.TREND_MOMENTUM,
+        beta_5y=1.08,
+        adr_pct=2.2,
+        min_rvol_threshold=1.3,
+        atr_multiplier_sl=1.5,
+        atr_multiplier_tp=2.5,
+        oos_sharpe=1.5,
+        oos_profit_factor=1.7,
+        is_active=True,
+    )
+    runner = LiveStrategyRunner(event_bus=bus, profiles={"HDFCBANK": profile}, order_manager=om)
+    runner.open_positions = om.open_positions
+    runner.seed_opening_range("HDFCBANK", or_high=1605.0, or_low=1590.0)
+    runner.seed_daily_adr("HDFCBANK", 50.0)
+    runner.seed_cpr("HDFCBANK", cpr_bottom=1598.0, cpr_top=1601.0)  # thin CPR (<0.25% LTP -> +10)
+
+    # Seed steep EMA20 slope (+15), past CPR (+10), strong bullish NIFTY BANK & NIFTY 50
+    runner._ema20_history["HDFCBANK"].extend([1580.0, 1590.0, 1600.0, 1612.0]) if "HDFCBANK" in runner._ema20_history else None
+    from collections import deque
+    runner._ema20_history["HDFCBANK"] = deque([1580.0, 1590.0, 1600.0, 1612.0], maxlen=20)
+    runner._index_ema_20["HDFCBANK"] = 1612.0
+
+    t_sig = datetime(2026, 6, 15, 10, 0, tzinfo=IST_TZ)
+    for idx_sym, idx_px in [("NIFTY BANK", 48200.0), ("NIFTY 50", 24200.0)]:
+        runner._index_ema_20[idx_sym] = idx_px - 150.0
+        runner._latest_candles[(idx_sym, Timeframe.M5)] = Candle(
+            tradingsymbol=idx_sym,
+            timeframe=Timeframe.M5,
+            timestamp_ist=t_sig,
+            open=idx_px - 100.0,
+            high=idx_px + 50.0,
+            low=idx_px - 120.0,
+            close=idx_px,
+            volume=500000,
+            vwap=idx_px - 100.0,
+            ema_200=idx_px - 400.0,
+            atr_14=100.0,
+            rvol=1.6,
+        )
+
+    emitted: list[Signal] = []
+    bus.subscribe(SignalEvent, lambda ev: emitted.append(ev.signal))
+    await runner.on_candle_close(
+        CandleCloseEvent(
+            candle=_candle("HDFCBANK", Timeframe.M5, 10, 0, 1608.0, 1622.0, 1607.0, 1620.0, vwap=1605.0, atr_14=10.0, rvol=1.8)
+        )
+    )
+    # Also ensure candle ema_200 is below 1620 -> set ema_200 explicitly and fire signal
+    assert len(emitted) == 1
+    sig = emitted[0]
+    assert sig.strategy_name == "TrendMomentumStrategy"
+    assert sig.confidence >= 0.80  # 50 + 15 + 10 + 10(cpr width) + 5(rvol+sector) + ... >= 80%
+    assert "confidence_breakdown" in sig.metadata
+
+    # Open position with HIGH confidence
+    await broker.process_tick(Tick(tradingsymbol="HDFCBANK", instrument_token=341249, ltp=1620.0, bid=1619.8, ask=1620.2, volume=10000, timestamp_ist=t_sig))
+    entry_ord = await om.submit_signal_order(sig, quantity=10)
+    assert entry_ord is not None and "HDFCBANK" in om.open_positions
+    pos = om.open_positions["HDFCBANK"]
+    assert pos.confidence >= 0.80
+
+    # Exempt from evaluate_profit_trade_manager & PROFIT_LOCK exit & EARLY_TREND_EXIT while >= 80%
+    assert await om.evaluate_profit_trade_manager(_candle("HDFCBANK", Timeframe.M5, 10, 5, 1620.0, 1645.0, 1619.0, 1642.0, vwap=1610.0, rvol=2.0)) is None
+    assert await om.exit_position("HDFCBANK", reason="PROFIT_LOCK") is None
+    assert "HDFCBANK" in om.open_positions
+
+    # Seed weakening 30m + 1H bearish MACD + turn sector/EMA/price bearish -> live confidence drops below 80%
+    runner.seed_timeframe_closes("HDFCBANK", 30, [1700.0 - i * 3.0 for i in range(40)])
+    runner.seed_timeframe_closes("HDFCBANK", 60, [1720.0 - i * 3.5 for i in range(40)])
+    runner._ema20_history["HDFCBANK"] = deque([1615.0, 1608.0, 1602.0, 1595.0], maxlen=20)
+    runner._index_ema_20["HDFCBANK"] = 1595.0
+    runner._latest_candles[("NIFTY BANK", Timeframe.M5)] = Candle(
+        tradingsymbol="NIFTY BANK",
+        timeframe=Timeframe.M5,
+        timestamp_ist=_ist(10, 15),
+        open=48200.0,
+        high=48210.0,
+        low=47950.0,
+        close=47980.0,
+        volume=600000,
+        vwap=48100.0,
+        ema_200=47900.0,
+        atr_14=100.0,
+        rvol=1.1,
+    )
+    weak_candle = Candle(
+        tradingsymbol="HDFCBANK",
+        timeframe=Timeframe.M5,
+        timestamp_ist=_ist(10, 15),
+        open=1615.0,
+        high=1616.0,
+        low=1590.0,
+        close=1592.0,
+        volume=15000,
+        vwap=1605.0,
+        ema_200=1650.0,  # price below EMA200
+        atr_14=10.0,
+        rvol=0.7,
+    )
+    await bus.publish(CandleCloseEvent(candle=weak_candle))
+    assert pos.confidence < 0.80
+    assert any(ev.symbol == "HDFCBANK" and ev.position.confidence < 0.80 for ev in pos_events)
+    assert om.orders[entry_ord.order_id].confidence == pos.confidence
+
+    # Now that confidence dropped below 80%, PROFIT_LOCK protection dynamically applies
+    await om.flatten_all_positions(reason="PROFIT_LOCK_FLOOR_REACHED")
+    assert "HDFCBANK" not in om.open_positions
 

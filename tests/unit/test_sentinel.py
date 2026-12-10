@@ -69,8 +69,8 @@ def test_us_tech_shock_sector_contagion():
 
     tags = classifier.classify_rule_based(shock_news)
 
-    # NIFTY IT constituents must be flagged CAUTION_HALF_SIZE
-    for it_stock in ["TCS", "INFY", "HCLTECH", "WIPRO"]:
+    # NIFTY IT constituents (>= Rs.750) must be flagged CAUTION_HALF_SIZE
+    for it_stock in ["TCS", "INFY", "HCLTECH", "TECHM"]:
         assert it_stock in tags
         assert tags[it_stock].status == SentinelStatus.CAUTION_HALF_SIZE
         assert tags[it_stock].risk_multiplier == 0.5
@@ -91,8 +91,8 @@ def test_company_fraud_alert_lockout():
     classifier = PreMarketNewsClassifier()
     fraud_news = [
         NewsItem(
-            headline="SEBI orders forensic audit after whistleblower alleges accounting fraud at Tata Motors",
-            summary="Regulatory inspection ordered into commercial vehicles division accounting practices.",
+            headline="SEBI orders forensic audit after whistleblower alleges accounting fraud at MARUTI",
+            summary="Regulatory inspection ordered into dealer invoicing and accounting practices.",
             source="Financial Express",
             category="REGULATORY",
         )
@@ -100,15 +100,15 @@ def test_company_fraud_alert_lockout():
 
     tags = classifier.classify_rule_based(fraud_news)
 
-    # TMPV / TATAMOTORS must be locked out (DO_NOT_TRADE / 0.0x)
-    sym = "TMPV" if "TMPV" in tags else "TATAMOTORS"
+    # MARUTI must be locked out (DO_NOT_TRADE / 0.0x)
+    sym = "MARUTI"
     assert tags[sym].status == SentinelStatus.DO_NOT_TRADE
     assert tags[sym].risk_multiplier == 0.0
     assert "fraud" in tags[sym].reason.lower() or "regulatory" in tags[sym].reason.lower()
 
-    # Other Auto peers (e.g. MARUTI, M&M) should remain NORMAL
-    assert tags["MARUTI"].status == SentinelStatus.NORMAL
-    assert tags["MARUTI"].risk_multiplier == 1.0
+    # Other Auto peers (e.g. BAJAJ-AUTO, M&M) should remain NORMAL
+    assert tags["BAJAJ-AUTO"].status == SentinelStatus.NORMAL
+    assert tags["BAJAJ-AUTO"].risk_multiplier == 1.0
     assert tags["M&M"].status == SentinelStatus.NORMAL
     assert tags["M&M"].risk_multiplier == 1.0
 
@@ -145,7 +145,7 @@ def test_sentinel_orchestrator_conservative_merge(tmp_path: Path):
         current_date_ist=date(2026, 11, 16),
     )
 
-    assert len(tags) == 100
+    assert len(tags) == 64
 
     # TCS: min(0.0, 0.5) = 0.0 -> DO_NOT_TRADE
     tcs_tag = tags["TCS"]

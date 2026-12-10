@@ -25,6 +25,7 @@ from trading_engine.core.event_bus import (
     EventBus,
     FunnelLogEvent,
     OrderUpdateEvent,
+    PositionUpdatedEvent,
     RiskAlertEvent,
     SignalEvent,
     TickEvent,
@@ -79,6 +80,7 @@ class TelemetryManager:
         self.bus.subscribe(AnomalyAlertEvent, self.on_anomaly_event)
         self.bus.subscribe(RiskAlertEvent, self.on_risk_event)
         self.bus.subscribe(FunnelLogEvent, self.on_funnel_log_event)
+        self.bus.subscribe(PositionUpdatedEvent, self.on_position_updated_event)
 
     async def connect(self, websocket: WebSocket) -> None:
         """Accepts a new client connection, tracks it, starts periodic sync if needed, and sends initial SNAPSHOT."""
@@ -338,6 +340,17 @@ class TelemetryManager:
             "payload": event.log,
         }
         await self.broadcast(envelope)
+
+    async def on_position_updated_event(self, event: PositionUpdatedEvent) -> None:
+        """Broadcasts live open-position confidence & state updates over /ws/stream."""
+        pos_dict = event.position.model_dump(mode="json")
+        envelope = {
+            "type": "POSITION_UPDATED",
+            "timestamp_ist": event.timestamp_ist.isoformat(),
+            "payload": pos_dict,
+        }
+        await self.broadcast(envelope)
+        self._schedule_snapshot_broadcast()
 
 
 # Singleton broadcaster instance

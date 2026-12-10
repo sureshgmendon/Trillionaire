@@ -88,12 +88,11 @@ class PaperBroker:
         if order.order_type == OrderType.LIMIT and order.limit_price is not None:
             if tick is not None:
                 tick_ts = tick.timestamp_ist if tick.timestamp_ist.tzinfo else tick.timestamp_ist.replace(tzinfo=IST_TZ)
-                created_ts = (
+                fill_dt = (
                     (order.created_at_ist if order.created_at_ist.tzinfo else order.created_at_ist.replace(tzinfo=IST_TZ))
                     if order.created_at_ist is not None
                     else tick_ts
                 )
-                fill_dt = max(tick_ts, created_ts)
                 # Check marketability against latest tick
                 if order.side == Side.BUY and order.limit_price >= tick.ltp:
                     sim_price = round(tick.ltp * (1.0 + self.slippage_rate), 2)

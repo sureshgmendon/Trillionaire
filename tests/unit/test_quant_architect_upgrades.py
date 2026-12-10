@@ -129,7 +129,7 @@ async def test_profit_only_trade_manager_losers_untouched_and_winners_managed(mo
         entry_price=1500.0,
         stop_loss=1480.0,   # R = 20
         target_price=1540.0,  # tp_dist = 40
-        confidence=0.85,
+        confidence=0.72,    # STD conviction (<80%) uses trailing profit-lock manager
         strategy_name="TrendMomentumStrategy",
         generated_at_ist=t0,
     )
@@ -301,7 +301,7 @@ async def test_lunch_volume_filter_and_strategy_toggles(monkeypatch):
     assert settings.min_stock_price == 750.0
     assert settings.max_stock_price == 100000.0
     assert settings.min_trade_price == 750.0
-    assert settings.max_trade_price == 100000.0
+    assert settings.max_trade_price == 7000.0
     assert settings.enable_trend_strategy is True
     assert settings.enable_mean_reversion_strategy is True
     assert settings.enable_rvol_breakout_strategy is True

@@ -18,7 +18,7 @@ from shared.constants import (
     STREAM_SIGNALS,
     STREAM_TICKS,
 )
-from shared.schemas import Candle, Order, Signal, Tick
+from shared.schemas import Candle, Order, Position, Signal, Tick
 
 
 # -----------------------------------------------------------------------------
@@ -81,6 +81,14 @@ class EarlyExitEvent:
     reason: str
     price: float
     timestamp_ist: datetime
+
+
+@dataclass(frozen=True)
+class PositionUpdatedEvent:
+    """Dispatched when an open position's live confidence score or state updates."""
+    symbol: str
+    position: Position
+    timestamp_ist: datetime = field(default_factory=lambda: datetime.now(IST_TZ))
 
 
 T = TypeVar("T")

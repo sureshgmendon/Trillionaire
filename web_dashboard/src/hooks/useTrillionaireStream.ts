@@ -343,6 +343,35 @@ export function useTrillionaireStream() {
         setFunnelLogs((prev) => [log, ...prev.filter((item) => item.id !== log.id).slice(0, 499)]);
         break;
       }
+      case "POSITION_UPDATED": {
+        const updatedPos = envelope.payload;
+        setPositions((prev) => {
+          const exists = prev.some((p) => p.tradingsymbol === updatedPos.tradingsymbol);
+          if (exists) {
+            return prev.map((p) =>
+              p.tradingsymbol === updatedPos.tradingsymbol ? { ...p, ...updatedPos } : p
+            );
+          }
+          return [updatedPos, ...prev];
+        });
+        setOrders((prev) =>
+          prev.map((o) => {
+            if (o.tradingsymbol !== updatedPos.tradingsymbol) return o;
+            const isActiveOrEntry =
+              o.order_id === updatedPos.entry_order_id ||
+              o.status === "OPEN" ||
+              o.status === "TRIGGER PENDING" ||
+              o.status === "PENDING_NEW";
+            if (!isActiveOrEntry) return o;
+            return {
+              ...o,
+              confidence: updatedPos.confidence,
+              confidence_breakdown: updatedPos.confidence_breakdown,
+            };
+          })
+        );
+        break;
+      }
       default:
         break;
     }
