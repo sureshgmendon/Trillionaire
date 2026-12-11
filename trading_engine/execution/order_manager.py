@@ -398,6 +398,17 @@ class OrderManager:
         eval_ist = eval_ts.astimezone(IST_TZ) if eval_ts.tzinfo else eval_ts.replace(tzinfo=IST_TZ)
 
         async with self._get_symbol_lock(sym):
+            from config.settings import settings as _cfg_settings
+
+            min_entry_raw = float(getattr(_cfg_settings, "min_entry_confidence", 0.50))
+            min_entry_conf = max(0.50, min_entry_raw / 100.0 if min_entry_raw > 1.0 else min_entry_raw)
+            if signal.confidence is not None and float(signal.confidence) < min_entry_conf:
+                logger.warning(
+                    f"[CONFIDENCE GATE BLOCKED] Blocked {sym} {signal.side.value}: "
+                    f"confidence {float(signal.confidence) * 100:.0f}% < min_entry_confidence {min_entry_conf * 100:.0f}%"
+                )
+                return None
+
             if self.has_active_or_pending_entry(sym):
                 logger.warning(
                     f"[DUPLICATE LOCK] Blocked duplicate entry order for {sym}: active position or pending entry already exists"
@@ -754,15 +765,18 @@ class OrderManager:
             return None
 
         pos = self.open_positions[symbol]
+        from config.settings import settings as _cfg_settings
+        _hc_raw = float(getattr(_cfg_settings, "high_confidence_threshold", 0.80))
+        _hc_thresh = _hc_raw / 100.0 if _hc_raw > 1.0 else _hc_raw
         reason_upper = (reason or "").upper()
         if (
             ("PROFIT_LOCK" in reason_upper or "EARLY_TREND" in reason_upper)
             and pos.confidence is not None
-            and float(pos.confidence) >= 0.80
+            and float(pos.confidence) >= _hc_thresh
         ):
             logger.info(
                 f"[HIGH CONVICTION EXEMPT] Skipped {reason} exit on {symbol} "
-                f"(Conf={float(pos.confidence) * 100:.0f}% >= 80%): OCO SL/TP remains active"
+                f"(Conf={float(pos.confidence) * 100:.0f}% >= {_hc_thresh * 100:.0f}%): OCO SL/TP remains active"
             )
             return None
 
@@ -841,11 +855,14 @@ class OrderManager:
         logger.warning(f"[FLATTEN ALL] Triggered: {reason} on {len(self.open_positions)} active positions")
         flatten_orders: List[Order] = []
 
+        from config.settings import settings as _cfg_settings
+        _hc_raw = float(getattr(_cfg_settings, "high_confidence_threshold", 0.80))
+        _hc_thresh = _hc_raw / 100.0 if _hc_raw > 1.0 else _hc_raw
         is_profit_lock_flatten = "PROFIT_LOCK" in reason.upper()
         exempt_syms = {
             sym
             for sym, p in self.open_positions.items()
-            if is_profit_lock_flatten and p.confidence is not None and p.confidence >= 0.80
+            if is_profit_lock_flatten and p.confidence is not None and p.confidence >= _hc_thresh
         }
 
         # 1. Cancel open / trigger pending orders for non-exempt symbols so zero orphan legs remain
@@ -1140,10 +1157,13 @@ class OrderManager:
         pos = self.open_positions.get(symbol)
         if pos is None or qty_to_book <= 0 or qty_to_book >= pos.quantity or pos.partial_booked:
             return None
-        if pos.confidence is not None and float(pos.confidence) >= 0.80:
+        from config.settings import settings as _cfg_settings
+        _hc_raw = float(getattr(_cfg_settings, "high_confidence_threshold", 0.80))
+        _hc_thresh = _hc_raw / 100.0 if _hc_raw > 1.0 else _hc_raw
+        if pos.confidence is not None and float(pos.confidence) >= _hc_thresh:
             logger.info(
                 f"[HIGH CONVICTION EXEMPT] Skipped +1R 50% partial booking on {symbol} "
-                f"(Conf={float(pos.confidence) * 100:.0f}% >= 80%)"
+                f"(Conf={float(pos.confidence) * 100:.0f}% >= {_hc_thresh * 100:.0f}%)"
             )
             return None
 
@@ -1211,7 +1231,9 @@ class OrderManager:
         pos = self.open_positions.get(sym)
         if pos is None:
             return None
-        if pos.confidence is not None and float(pos.confidence) >= 0.80:
+        _hc_raw = float(getattr(settings, "high_confidence_threshold", 0.80))
+        _hc_thresh = _hc_raw / 100.0 if _hc_raw > 1.0 else _hc_raw
+        if pos.confidence is not None and float(pos.confidence) >= _hc_thresh:
             return None
 
         entry = float(pos.average_entry_price)
@@ -1323,12 +1345,14 @@ class OrderManager:
                 self._tp_sl_lock_level.pop(sym, None)
                 sl_changed = True
 
-        # Tick-level Profit-Only halfway SL trailing for STD NIFTY50_SCALP (<80% confidence)
+        _hc_raw = float(getattr(settings, "high_confidence_threshold", 0.80))
+        _hc_thresh = _hc_raw / 100.0 if _hc_raw > 1.0 else _hc_raw
+        # Tick-level Profit-Only halfway SL trailing for STD NIFTY50_SCALP (<high_confidence_threshold)
         if (
             pos.strategy_name == "NIFTY50_SCALP"
             and getattr(settings, "enable_profit_trade_manager", True)
             and not pos.halfway_sl_stepped
-            and not (pos.confidence is not None and float(pos.confidence) >= 0.80)
+            and not (pos.confidence is not None and float(pos.confidence) >= _hc_thresh)
         ):
             orig_tp = float(pos.original_target_price or self._initial_tp.get(sym) or pos.target_price)
             tp_dist = (orig_tp - pos.average_entry_price) if is_long else (pos.average_entry_price - orig_tp)
@@ -1350,7 +1374,7 @@ class OrderManager:
         )
         # HIGH confidence (80%-100%) lets 100% of shares ride to Target (no +1R 50% partial booking);
         # STD confidence (50%-79%) keeps 50% partial profit booking at +1R, while breakeven trail protects all non-scalps.
-        is_high_confidence = pos.confidence is not None and float(pos.confidence) >= 0.80
+        is_high_confidence = pos.confidence is not None and float(pos.confidence) >= _hc_thresh
         if hit_1r and pos.strategy_name != "NIFTY50_SCALP":
             if not self._breakeven_advanced.get(sym, False):
                 if (pos.stop_loss < pos.average_entry_price) if is_long else (pos.stop_loss > pos.average_entry_price):

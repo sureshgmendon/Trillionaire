@@ -33,7 +33,7 @@ _HEALTHCHECK_PATTERN = re.compile(r"(/api/v1/health\b|GET\s+/health\b|healthchec
 _SENSITIVE_KV_PATTERN = re.compile(
     r"(?i)"
     r"((?:x-api-key|authorization|kite_api_key|kite_api_secret|kite_access_token|"
-    r"kite_totp_secret|kite_password|gemini_api_key|news_api_key|telegram_bot_token|"
+    r"kite_totp_secret|kite_password|gemini_api_key|news_api_key|telegram_bot_token|whatsapp_api_key|"
     r"trillionaire_admin_key|api_key|api_secret|access_token|request_token|"
     r"totp_secret|enctoken|secret_key|password)[\"']?\s*(?:=|:)\s*[\"']?)"
     r"([^\s\"',;\}\]]+)"
@@ -87,6 +87,7 @@ def redact_secrets(text: str) -> str:
         "gemini_api_key",
         "news_api_key",
         "telegram_bot_token",
+        "whatsapp_api_key",
         "trillionaire_admin_key",
     )
     for attr in secret_attrs:

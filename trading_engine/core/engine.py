@@ -18,7 +18,7 @@ import sys
 from typing import TYPE_CHECKING, Any, Dict, Optional
 from loguru import logger
 
-from config.settings import settings, sync_runtime_settings_from_redis
+from config.settings import settings, sync_runtime_rules_from_json, sync_runtime_settings_from_redis
 from sentinel.orchestrator import SentinelOrchestrator
 from shared.constants import IST_TZ
 from shared.enums import DataFeederType, OrderStatus, OrderType, Side, Timeframe, TradingMode
@@ -27,6 +27,8 @@ from shared.schemas import Candle, ClosedTrade, Order, Position, Signal
 from trading_engine.brokers.kite.auth import KiteAuthManager
 from trading_engine.brokers.kite.instruments import InstrumentSync
 from trading_engine.core.daily_state import DailyStateStore
+from trading_engine.notifications.whatsapp_notifier import WhatsAppNotifier
+from trading_engine.risk.bible_watchdog import BibleWatchdog
 
 if TYPE_CHECKING:
     from trading_engine.brokers.kite.kite_broker import KiteBroker
@@ -66,6 +68,8 @@ class TrillionaireEngine:
         instrument_sync: Optional[InstrumentSync] = None,
         free_feeder: Optional[Any] = None,
     ):
+        if os.getenv("PYTEST_CURRENT_TEST") is None:
+            sync_runtime_rules_from_json()
         sync_runtime_settings_from_redis()
         self.trading_mode = trading_mode or settings.trading_mode
         self.data_feeder = DataFeederType.ZERODHA_KITE
@@ -98,10 +102,15 @@ class TrillionaireEngine:
         ):
             self.bus.subscribe(CandleCloseEvent, self.nifty50_scalper.on_candle_close)
 
-        # 4. Portfolio Risk Gatekeeper
+        # 4. Portfolio Risk Gatekeeper & 24/7 Base Bible Watchdog
         self.risk_gatekeeper = risk_gatekeeper or PortfolioRiskGatekeeper(
             event_bus=self.bus,
             trading_mode=self.trading_mode,
+        )
+        self.whatsapp_notifier = WhatsAppNotifier()
+        self.bible_watchdog = BibleWatchdog(
+            event_bus=self.bus,
+            whatsapp_notifier=self.whatsapp_notifier,
         )
 
         # 5. Broker Adapter (PaperBroker for PAPER/REPLAY, KiteBroker for LIVE)

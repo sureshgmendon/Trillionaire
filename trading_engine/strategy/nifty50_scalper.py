@@ -640,7 +640,18 @@ class Nifty50Scalper:
             ema200=getattr(candle, "ema_200", None),
             rvol=getattr(candle, "rvol", None),
             sector_aligned=sector_aligned,
+            is_entry=True,
         )
+        min_entry_raw = float(getattr(settings, "min_entry_confidence", 0.50))
+        min_entry_conf = max(0.50, min_entry_raw / 100.0 if min_entry_raw > 1.0 else min_entry_raw)
+        if conf_res.confidence < min_entry_conf:
+            await self._emit_funnel_log(
+                candle,
+                "SIGNAL",
+                False,
+                f"Blocked by min_entry_confidence ({conf_res.score_pct}% < {min_entry_conf * 100:.0f}%)",
+            )
+            return
         metadata: Dict[str, Any] = {
             "strategy": SCALP_STRATEGY_NAME,
             "adr_rupees": daily_adr_rs,

@@ -359,14 +359,18 @@ def test_api_closed_trades_candles_sentinel_override_and_settings(tmp_path, monk
         assert engine.sentinel._cached_tags["RELIANCE"].status == SentinelStatus.NORMAL
         assert engine.sentinel._cached_tags["RELIANCE"].risk_multiplier == 1.0
 
-        set_resp = client.post(
-            "/api/v1/settings",
-            json={"allocated_capital": 250000.0, "risk_per_trade_pct": 0.75},
-            headers=headers,
-        )
-        assert set_resp.status_code == 200
-        assert set_resp.json()["settings"]["allocated_capital"] == 250000.0
-        assert set_resp.json()["settings"]["risk_per_trade_pct"] == 0.75
+        orig_risk = settings.risk_per_trade_pct
+        try:
+            set_resp = client.post(
+                "/api/v1/settings",
+                json={"allocated_capital": 250000.0, "risk_per_trade_pct": 0.75},
+                headers=headers,
+            )
+            assert set_resp.status_code == 200
+            assert set_resp.json()["settings"]["allocated_capital"] == 250000.0
+            assert set_resp.json()["settings"]["risk_per_trade_pct"] == 0.75
+        finally:
+            settings.risk_per_trade_pct = orig_risk
 
 
 @pytest.mark.asyncio

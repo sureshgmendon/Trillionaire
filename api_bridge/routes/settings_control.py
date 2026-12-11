@@ -16,10 +16,13 @@ from loguru import logger
 
 from api_bridge.routes.engine_control import get_engine, verify_admin_api_key
 from config.settings import (
+    _apply_runtime_dict_to_settings,
     persist_env_updates,
+    persist_runtime_rules_json,
     persist_runtime_settings_to_redis,
     reload_settings_from_env,
     settings,
+    sync_runtime_rules_from_json,
     sync_runtime_settings_from_redis,
 )
 from shared.constants import IST_TZ
@@ -94,23 +97,41 @@ class UpdateSettingsRequest(BaseModel):
     gemini_api_key: Optional[str] = Field(default=None, description="Google Gemini API Key for Sentinel")
     telegram_bot_token: Optional[str] = Field(default=None, description="Telegram Bot API Token")
     telegram_chat_id: Optional[str] = Field(default=None, description="Telegram Chat ID")
+    whatsapp_phone: Optional[str] = Field(default=None, description="Admin WhatsApp phone number (+91...)")
+    whatsapp_provider: Optional[str] = Field(default=None, description="WhatsApp provider: callmebot or meta_cloud")
+    whatsapp_api_key: Optional[str] = Field(default=None, description="CallMeBot or Meta WhatsApp Cloud API Key")
+    whatsapp_alerts_enabled: Optional[bool] = Field(default=None, description="Enable Base Bible Watchdog WhatsApp alerts")
     trading_mode: Optional[TradingMode] = Field(default=None, description="REPLAY, PAPER, or LIVE")
     data_feeder: Optional[DataFeederType] = Field(default=DataFeederType.ZERODHA_KITE, description="ZERODHA_KITE")
     active_capital_tier: Optional[str] = Field(default=None, description="Tier key in capital_tiers.yaml")
     allocated_capital: Optional[float] = Field(default=None, gt=0, description="Custom paper/live allocated capital override")
     risk_per_trade_pct: Optional[float] = Field(default=None, gt=0, le=10.0, description="Risk per trade percentage override")
+    max_daily_trades: Optional[int] = Field(default=None, ge=0, le=500, description="Max daily trades (0 = unlimited)")
+    max_open_positions: Optional[int] = Field(default=None, ge=1, le=50, description="Max concurrent open main positions")
+    max_positions: Optional[int] = Field(default=None, ge=1, le=50, description="Alias for max_open_positions")
+    max_scalp_positions: Optional[int] = Field(default=None, ge=0, le=20, description="Max concurrent Quick Scalp slots")
+    max_position_value_inr: Optional[float] = Field(default=None, gt=0, description="Max single-position notional cap (INR)")
+    max_single_trade_notional: Optional[float] = Field(default=None, gt=0, description="Alias for max_position_value_inr")
     min_stock_price: Optional[float] = Field(default=None, ge=0, description="Minimum share price (INR) allowed across all strategies")
     max_stock_price: Optional[float] = Field(default=None, gt=0, description="Maximum share price (INR) allowed across all strategies")
     min_trade_price: Optional[float] = Field(default=None, ge=0, description="Minimum share price (INR) alias")
     max_trade_price: Optional[float] = Field(default=None, gt=0, description="Maximum share price (INR) alias")
-    min_daily_adr_rupees: Optional[float] = Field(default=None, ge=0, description="Minimum 14-day daily ADR / swing (INR) required per stock")
+    min_daily_adr: Optional[float] = Field(default=None, ge=0, description="Minimum 14-day daily ADR / swing (INR)")
+    min_daily_adr_rupees: Optional[float] = Field(default=None, ge=0, description="Alias for min_daily_adr")
+    min_entry_confidence: Optional[float] = Field(default=None, ge=0.0, le=100.0, description="Min signal confidence (0.50-1.0 or 50-100)")
+    high_confidence_threshold: Optional[float] = Field(default=None, ge=0.5, le=100.0, description="High conviction ride threshold (0.80 or 80)")
     enforce_top20_watchlist: Optional[bool] = Field(default=None, description="Restrict trading strictly to Top 20 Nifty 50 watchlist")
     enable_profit_lock: Optional[bool] = Field(default=None, description="Enable +Rs.5,000 (+1.0%) Profit-Lock & +Rs.6,000 Bonus Ladder")
     enable_trend_strategy: Optional[bool] = Field(default=None, description="Enable TREND_MOMENTUM strategy")
+    enable_trend_momentum: Optional[bool] = Field(default=None, description="Alias for enable_trend_strategy")
     enable_mean_reversion_strategy: Optional[bool] = Field(default=None, description="Enable MEAN_REVERSION strategy")
+    enable_mean_reversion: Optional[bool] = Field(default=None, description="Alias for enable_mean_reversion_strategy")
     enable_rvol_breakout_strategy: Optional[bool] = Field(default=None, description="Enable HIGH_RVOL_BREAKOUT strategy")
+    enable_high_rvol_breakout: Optional[bool] = Field(default=None, description="Alias for enable_rvol_breakout_strategy")
     enable_gap_fill_strategy: Optional[bool] = Field(default=None, description="Enable MORNING_GAP_FILL strategy")
+    enable_morning_gap_fill: Optional[bool] = Field(default=None, description="Alias for enable_gap_fill_strategy")
     enable_profit_trade_manager: Optional[bool] = Field(default=None, description="Enable Profit-Only Active Trade Manager")
+    enable_profit_only_watcher: Optional[bool] = Field(default=None, description="Alias for enable_profit_trade_manager")
     enable_partial_booking: Optional[bool] = Field(default=None, description="Enable 50% Partial Profit Booking at +1R")
     enable_lunch_volume_filter: Optional[bool] = Field(default=None, description="Require RVOL >= 2.0 between 11:45 and 13:15 IST")
     enable_vision_filter: Optional[bool] = Field(default=None, description="Enable Gemini Vision chart trap filter")
@@ -135,6 +156,8 @@ async def get_runtime_settings(engine: TrillionaireEngine = Depends(get_engine))
     Returns current runtime configuration with all sensitive credentials masked.
     Protected by X-API-Key matching TRILLIONAIRE_ADMIN_KEY.
     """
+    if os.getenv("PYTEST_CURRENT_TEST") is None:
+        sync_runtime_rules_from_json()
     sync_runtime_settings_from_redis()
     available_tiers = list(settings.load_capital_tiers().keys())
 
@@ -162,26 +185,45 @@ async def get_runtime_settings(engine: TrillionaireEngine = Depends(get_engine))
         "has_totp_secret": is_credential_configured(settings.kite_totp_secret),
         "has_gemini_key": is_credential_configured(settings.gemini_api_key),
         "has_telegram": is_credential_configured(settings.telegram_bot_token) and is_credential_configured(settings.telegram_chat_id),
+        "whatsapp_phone": settings.whatsapp_phone if is_credential_configured(settings.whatsapp_phone) else "",
+        "whatsapp_provider": getattr(settings, "whatsapp_provider", "callmebot"),
+        "has_whatsapp_key": is_credential_configured(settings.whatsapp_api_key),
+        "whatsapp_api_key_masked": mask_secret(settings.whatsapp_api_key),
+        "whatsapp_alerts_enabled": bool(getattr(settings, "whatsapp_alerts_enabled", False)),
         "trading_mode": engine.trading_mode.value,
         "data_feeder": engine.data_feeder.value,
         "active_capital_tier": engine.risk_gatekeeper.tier_name,
         "allocated_capital": engine.risk_gatekeeper.allocated_capital,
         "risk_per_trade_pct": engine.risk_gatekeeper.risk_per_trade_pct,
+        "max_daily_trades": int(getattr(engine.risk_gatekeeper, "max_daily_trades", getattr(settings, "max_daily_trades", 20))),
+        "max_open_positions": int(getattr(engine.risk_gatekeeper, "max_open_positions", getattr(settings, "max_positions", 5))),
+        "max_positions": int(getattr(engine.risk_gatekeeper, "max_open_positions", getattr(settings, "max_positions", 5))),
+        "max_scalp_positions": int(getattr(engine.risk_gatekeeper, "max_scalp_positions", getattr(settings, "max_scalp_positions", 2))),
+        "max_position_value_inr": float(getattr(engine.risk_gatekeeper, "max_single_trade_notional", getattr(settings, "max_single_trade_notional", 150000.0))),
+        "max_single_trade_notional": float(getattr(engine.risk_gatekeeper, "max_single_trade_notional", getattr(settings, "max_single_trade_notional", 150000.0))),
         "min_stock_price": float(getattr(settings, "effective_min_stock_price", getattr(settings, "min_stock_price", 750.0))),
         "max_stock_price": float(getattr(settings, "effective_max_stock_price", getattr(settings, "max_stock_price", 100000.0))),
         "min_trade_price": float(getattr(settings, "effective_min_stock_price", getattr(settings, "min_trade_price", 750.0))),
         "max_trade_price": float(getattr(settings, "effective_max_stock_price", getattr(settings, "max_trade_price", 100000.0))),
+        "min_daily_adr": float(getattr(settings, "min_daily_adr_rupees", 10.0)),
         "min_daily_adr_rupees": float(getattr(settings, "min_daily_adr_rupees", 10.0)),
+        "min_entry_confidence": float(getattr(settings, "min_entry_confidence", 0.50)),
+        "high_confidence_threshold": float(getattr(settings, "high_confidence_threshold", 0.80)),
         "enforce_top20_watchlist": bool(getattr(settings, "enforce_top20_watchlist", False)),
         "enable_profit_lock": bool(getattr(settings, "enable_profit_lock", True)),
         "profit_lock_arm_pct": float(getattr(settings, "profit_lock_arm_pct", 0.01)),
         "token_expired": bool(getattr(engine.broker, "token_expired", False)),
         "available_capital_tiers": available_tiers,
         "enable_trend_strategy": bool(getattr(settings, "enable_trend_strategy", True)),
+        "enable_trend_momentum": bool(getattr(settings, "enable_trend_strategy", True)),
         "enable_mean_reversion_strategy": bool(getattr(settings, "enable_mean_reversion_strategy", True)),
+        "enable_mean_reversion": bool(getattr(settings, "enable_mean_reversion_strategy", True)),
         "enable_rvol_breakout_strategy": bool(getattr(settings, "enable_rvol_breakout_strategy", True)),
+        "enable_high_rvol_breakout": bool(getattr(settings, "enable_rvol_breakout_strategy", True)),
         "enable_gap_fill_strategy": bool(getattr(settings, "enable_gap_fill_strategy", True)),
+        "enable_morning_gap_fill": bool(getattr(settings, "enable_gap_fill_strategy", True)),
         "enable_profit_trade_manager": bool(getattr(settings, "enable_profit_trade_manager", True)),
+        "enable_profit_only_watcher": bool(getattr(settings, "enable_profit_trade_manager", True)),
         "enable_partial_booking": bool(getattr(settings, "enable_partial_booking", True)),
         "enable_lunch_volume_filter": bool(getattr(settings, "enable_lunch_volume_filter", True)),
         "enable_vision_filter": bool(getattr(settings, "enable_vision_filter", True)),
@@ -204,10 +246,31 @@ async def update_runtime_settings(
     and updates active capital tier and trading mode on the engine.
     Blank/omitted fields do not overwrite existing credentials.
     """
-    updates: Dict[str, Any] = {}
+    raw_payload = req.model_dump(exclude_unset=True)
+    alias_pairs = [
+        ("max_open_positions", "max_positions"),
+        ("max_position_value_inr", "max_single_trade_notional"),
+        ("min_daily_adr", "min_daily_adr_rupees"),
+        ("enable_trend_momentum", "enable_trend_strategy"),
+        ("enable_mean_reversion", "enable_mean_reversion_strategy"),
+        ("enable_high_rvol_breakout", "enable_rvol_breakout_strategy"),
+        ("enable_morning_gap_fill", "enable_gap_fill_strategy"),
+        ("enable_profit_only_watcher", "enable_profit_trade_manager"),
+    ]
+    for alias_key, canonical_key in alias_pairs:
+        if alias_key in raw_payload and canonical_key not in raw_payload:
+            raw_payload[canonical_key] = raw_payload.pop(alias_key)
+        else:
+            raw_payload.pop(alias_key, None)
+
+    for conf_key in ("min_entry_confidence", "high_confidence_threshold"):
+        if conf_key in raw_payload and raw_payload[conf_key] is not None:
+            v = float(raw_payload[conf_key])
+            raw_payload[conf_key] = round(v / 100.0, 4) if v > 1.0 else round(v, 4)
 
     # Map request fields, ignoring None or empty strings (so blank inputs don't overwrite saved secrets)
-    for field_name, value in req.model_dump(exclude_unset=True).items():
+    updates: Dict[str, Any] = {}
+    for field_name, value in raw_payload.items():
         if value is not None:
             if isinstance(value, str):
                 cleaned = value.strip()
@@ -234,40 +297,49 @@ async def update_runtime_settings(
         updates["max_stock_price"] = updates["max_trade_price"]
 
     if updates:
-        logger.info(f"[SETTINGS UPDATE] Persisting {len(updates)} updated fields to .env: {list(updates.keys())}")
-        # 1. Persist to .env
+        logger.info(f"[SETTINGS UPDATE] Persisting {len(updates)} updated fields: {list(updates.keys())}")
         persist_env_updates(updates)
-
-        # 2. Reload in-memory settings
         reload_settings_from_env()
 
-        # 2b. Persist runtime settings to Redis so reloads/restarts keep UI toggles
+        # Always persist live rules to runtime_rules.json + apply in-memory + mirror to Redis
+        if os.getenv("PYTEST_CURRENT_TEST") is None:
+            persist_runtime_rules_json(updates)
+        _apply_runtime_dict_to_settings(updates)
         persist_runtime_settings_to_redis(updates)
 
-        # 3. Update active capital tier on risk gatekeeper if updated
+        # Update active capital tier on risk gatekeeper if updated
         if "active_capital_tier" in updates:
             tier_name = updates["active_capital_tier"]
             engine.risk_gatekeeper.set_capital_tier(tier_name)
 
-        # 3b. Apply custom paper capital / risk per trade overrides after tier load
+        # Apply live numeric & risk overrides immediately onto active engine components
         if "allocated_capital" in updates:
             engine.risk_gatekeeper.allocated_capital = float(updates["allocated_capital"])
         if "risk_per_trade_pct" in updates:
             engine.risk_gatekeeper.risk_per_trade_pct = float(updates["risk_per_trade_pct"])
+        if "max_daily_trades" in updates:
+            val_trades = int(float(updates["max_daily_trades"]))
+            engine.risk_gatekeeper.max_daily_trades = val_trades
+            engine.order_manager.max_daily_trades = val_trades
+        if "max_positions" in updates:
+            engine.risk_gatekeeper.max_open_positions = int(float(updates["max_positions"]))
+        if "max_scalp_positions" in updates:
+            engine.risk_gatekeeper.max_scalp_positions = int(float(updates["max_scalp_positions"]))
+        if "max_single_trade_notional" in updates:
+            engine.risk_gatekeeper.max_single_trade_notional = float(updates["max_single_trade_notional"])
         if "enable_profit_lock" in updates:
             engine.risk_gatekeeper.enable_profit_lock = updates["enable_profit_lock"] == "true"
+        if "enable_partial_booking" in updates:
+            engine.order_manager._explicit_enable_partial_booking = None
 
-        # 4. Update trading mode on engine if updated
+        # Update trading mode / data feeder on engine if updated
         if "trading_mode" in updates:
             new_mode = TradingMode(updates["trading_mode"])
             engine.set_trading_mode(new_mode)
-
-        # 5. Update data feeder on engine if updated
         if "data_feeder" in updates:
             new_feeder = DataFeederType(updates["data_feeder"])
             engine.set_data_feeder(new_feeder)
 
-        # 6. Persist daily state snapshot with updated capital & risk settings
         if hasattr(engine, "persist_daily_state"):
             engine.persist_daily_state()
 

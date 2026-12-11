@@ -96,14 +96,14 @@ class PortfolioRiskGatekeeper:
             max_scalp_positions if max_scalp_positions is not None else int(getattr(settings, "max_scalp_positions", 2))
         )
         self.max_daily_trades: int = (
-            max_daily_trades if max_daily_trades is not None else int(getattr(settings, "max_daily_trades", 6))
+            max_daily_trades if max_daily_trades is not None else int(getattr(settings, "max_daily_trades", 20))
         )
         self.max_single_trade_notional: float = float(
             max_single_trade_notional
             if max_single_trade_notional is not None
             else tier_config.get(
                 "max_single_trade_notional",
-                getattr(settings, "max_single_trade_notional", 250000.0),
+                getattr(settings, "max_single_trade_notional", 150000.0),
             )
         )
         self.profit_lock_arm_pct: float = float(
@@ -298,6 +298,15 @@ class PortfolioRiskGatekeeper:
         if self.profit_lock_floor_hit:
             logger.warning(
                 f"[RISK REJECTED] Cannot size {signal.tradingsymbol}: Profit lock floor hit ({self.circuit_breaker_reason})"
+            )
+            return 0
+
+        min_entry_raw = float(getattr(settings, "min_entry_confidence", 0.50))
+        min_entry_conf = max(0.50, min_entry_raw / 100.0 if min_entry_raw > 1.0 else min_entry_raw)
+        if signal.confidence is not None and float(signal.confidence) < min_entry_conf:
+            logger.warning(
+                f"[RISK REJECTED] Cannot size {signal.tradingsymbol}: Entry confidence "
+                f"{float(signal.confidence) * 100:.0f}% < min_entry_confidence {min_entry_conf * 100:.0f}%"
             )
             return 0
 

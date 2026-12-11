@@ -320,22 +320,41 @@ export interface RuntimeSettings {
   min_trade_price?: number;
   max_trade_price?: number;
   min_daily_adr_rupees?: number;
+  min_daily_adr?: number;
+  max_daily_trades?: number;
+  max_open_positions?: number;
+  max_positions?: number;
+  max_scalp_positions?: number;
+  max_position_value_inr?: number;
+  max_single_trade_notional?: number;
+  min_entry_confidence?: number;
+  high_confidence_threshold?: number;
   enforce_top20_watchlist?: boolean;
   enable_profit_lock?: boolean;
   profit_lock_arm_pct?: number;
   token_expired?: boolean;
   available_capital_tiers: string[];
   enable_trend_strategy?: boolean;
+  enable_trend_momentum?: boolean;
   enable_mean_reversion_strategy?: boolean;
+  enable_mean_reversion?: boolean;
   enable_rvol_breakout_strategy?: boolean;
+  enable_high_rvol_breakout?: boolean;
   enable_gap_fill_strategy?: boolean;
+  enable_morning_gap_fill?: boolean;
   enable_profit_trade_manager?: boolean;
+  enable_profit_only_watcher?: boolean;
   enable_partial_booking?: boolean;
   enable_lunch_volume_filter?: boolean;
   enable_vision_filter?: boolean;
   enable_nifty50_scalp?: boolean;
   enable_early_trend_exit?: boolean;
   entry_start_time_ist?: string;
+  whatsapp_phone?: string;
+  whatsapp_provider?: string;
+  has_whatsapp_key?: boolean;
+  whatsapp_api_key_masked?: string;
+  whatsapp_alerts_enabled?: boolean;
   engine_running: boolean;
   engine_booted: boolean;
   timestamp_ist: string;
@@ -360,19 +379,44 @@ export interface UpdateSettingsPayload {
   min_trade_price?: number;
   max_trade_price?: number;
   min_daily_adr_rupees?: number;
+  min_daily_adr?: number;
+  max_daily_trades?: number;
+  max_open_positions?: number;
+  max_positions?: number;
+  max_scalp_positions?: number;
+  max_position_value_inr?: number;
+  max_single_trade_notional?: number;
+  min_entry_confidence?: number;
+  high_confidence_threshold?: number;
   enforce_top20_watchlist?: boolean;
   enable_profit_lock?: boolean;
   enable_trend_strategy?: boolean;
+  enable_trend_momentum?: boolean;
   enable_mean_reversion_strategy?: boolean;
+  enable_mean_reversion?: boolean;
   enable_rvol_breakout_strategy?: boolean;
+  enable_high_rvol_breakout?: boolean;
   enable_gap_fill_strategy?: boolean;
+  enable_morning_gap_fill?: boolean;
   enable_profit_trade_manager?: boolean;
+  enable_profit_only_watcher?: boolean;
   enable_partial_booking?: boolean;
   enable_lunch_volume_filter?: boolean;
   enable_vision_filter?: boolean;
   enable_nifty50_scalp?: boolean;
   enable_early_trend_exit?: boolean;
   entry_start_time_ist?: string;
+  whatsapp_phone?: string;
+  whatsapp_provider?: string;
+  whatsapp_api_key?: string;
+  whatsapp_alerts_enabled?: boolean;
+}
+
+export interface SystemVersionInfo {
+  boot_commit: string;
+  latest_commit: string;
+  update_available: boolean;
+  checked_at_ist: string;
 }
 
 export interface SwingMetrics {

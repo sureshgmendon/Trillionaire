@@ -39,6 +39,7 @@ def compute_trade_confidence(
     sector_aligned: Optional[bool] = None,
     macd_30m_aligned: Optional[bool] = None,
     macd_1h_aligned: Optional[bool] = None,
+    is_entry: bool = True,
 ) -> ConfidenceResult:
     """
     Computes deterministic conviction score across 6 components (Base + 5 factors).
@@ -125,9 +126,17 @@ def compute_trade_confidence(
     sector_pts = 2 if sector_aligned else 0
     vol_sector_pts = vol_pts + sector_pts
 
-    min_floor = 0 if base_pts < 50 else 50
+    min_floor = 50 if is_entry or base_pts >= 50 else 0
     total_pct = min(100, max(min_floor, base_pts + slope_pts + cpr_pts + ema200_pts + cpr_width_pts + vol_sector_pts))
-    tier = "HIGH" if total_pct >= 80 else "STD"
+    high_thresh_raw = 0.80
+    try:
+        from config.settings import settings as _cfg_settings
+        raw_t = float(getattr(_cfg_settings, "high_confidence_threshold", 0.80))
+        high_thresh_raw = raw_t / 100.0 if raw_t > 1.0 else raw_t
+    except Exception:
+        pass
+    high_thresh_pct = int(round(high_thresh_raw * 100))
+    tier = "HIGH" if total_pct >= high_thresh_pct else "STD"
     breakdown = {
         "base": base_pts,
         "ema20_slope": slope_pts,

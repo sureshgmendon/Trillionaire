@@ -135,18 +135,18 @@ class _FakeRedisStore:
 
 
 def test_paper_capital_5l_and_10_max_positions():
-    """TIER_0_PAPER defaults to Rs.5,00,000 capital, 0.35% (Rs.1,750) 1R risk, 3 main + 2 scalp positions, and max 6 daily trades."""
+    """TIER_0_PAPER defaults to Rs.5,00,000 capital, 0.35% (Rs.1,750) 1R risk, 5 open + 2 scalp positions, and max 20 daily trades."""
     gatekeeper = PortfolioRiskGatekeeper(trading_mode=TradingMode.PAPER, tier_name="TIER_0_PAPER")
     assert gatekeeper.allocated_capital == 500000.0
-    assert gatekeeper.max_open_positions == 3
+    assert gatekeeper.max_open_positions == 5
     assert gatekeeper.max_scalp_positions == 2
-    assert gatekeeper.max_daily_trades == 6
+    assert gatekeeper.max_daily_trades == 20
     assert gatekeeper.risk_per_trade_pct == 0.35
     assert gatekeeper.max_daily_loss_pct == 1.5
 
-    # Register 3 main positions; 4th must be rejected by max_open_positions=3
-    symbols_3 = ["RELIANCE", "TCS", "HDFCBANK"]
-    for sym in symbols_3:
+    # Register 5 main positions; 6th must be rejected by max_open_positions=5
+    symbols_5 = ["RELIANCE", "TCS", "HDFCBANK", "INFY", "ICICIBANK"]
+    for sym in symbols_5:
         gatekeeper.register_position(
             Position(
                 tradingsymbol=sym,
@@ -161,11 +161,11 @@ def test_paper_capital_5l_and_10_max_positions():
             )
         )
 
-    assert len(gatekeeper.open_positions) == 3
+    assert len(gatekeeper.open_positions) == 5
 
-    sig_4 = Signal(
-        signal_id="sig-4",
-        tradingsymbol="ITC",
+    sig_6 = Signal(
+        signal_id="sig-6",
+        tradingsymbol="SBIN",
         parent_index="NIFTY 50",
         side=Side.BUY,
         entry_price=1500.0,
@@ -175,7 +175,7 @@ def test_paper_capital_5l_and_10_max_positions():
         strategy_name="TREND_MOMENTUM",
         generated_at_ist=_ist(10, 5),
     )
-    assert gatekeeper.calculate_position_size(sig_4) == 0
+    assert gatekeeper.calculate_position_size(sig_6) == 0
 
 
 def test_runtime_toggle_persists_env_and_redis_across_reload(monkeypatch, tmp_path: Path):
@@ -356,7 +356,7 @@ async def test_no_15m_dual_break_early_exit_and_pure_mtf_macd_rules(monkeypatch)
     assert settings.min_stock_price == 750.0
     assert settings.max_stock_price == 100000.0
     assert settings.min_trade_price == 750.0
-    assert settings.max_trade_price == 7000.0
+    assert settings.max_trade_price == 100000.0
     monkeypatch.setattr(settings, "min_daily_adr_rupees", 10.0)
 
     bus = EventBus()
@@ -843,12 +843,12 @@ def test_candles_endpoint_returns_daily_cpr_for_all_timeframes():
 
 
 def test_15_slots_10_main_plus_5_scalp_with_4_5x_leverage():
-    """TIER_0_PAPER defaults to 3 main + 2 scalp slots & 6 daily trades, while explicit 10+5 slot config scales cleanly at 4.5x leverage."""
+    """TIER_0_PAPER defaults to 5 main + 2 scalp slots & 20 daily trades, while explicit 10+5 slot config scales cleanly at 4.5x leverage."""
     default_gk = PortfolioRiskGatekeeper(trading_mode=TradingMode.PAPER, tier_name="TIER_0_PAPER")
     assert default_gk.allocated_capital == 500000.0
-    assert default_gk.max_open_positions == 3
+    assert default_gk.max_open_positions == 5
     assert default_gk.max_scalp_positions == 2
-    assert default_gk.max_daily_trades == 6
+    assert default_gk.max_daily_trades == 20
     assert default_gk.max_mis_leverage == 4.5
 
     gatekeeper = PortfolioRiskGatekeeper(
@@ -1120,7 +1120,7 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
     assert settings.min_stock_price == 750.0
     assert settings.max_stock_price == 100000.0
     assert settings.min_trade_price == 750.0
-    assert settings.max_trade_price == 7000.0
+    assert settings.max_trade_price == 100000.0
     assert settings.min_daily_adr_rupees == 10.0
     assert settings.max_daily_swing_used_pct == 0.70
     monkeypatch.setattr(settings, "enable_vision_filter", False)
@@ -1824,7 +1824,7 @@ async def test_universal_high_confidence_protection_and_dynamic_live_confidence(
     from trading_engine.strategy.live_runner import LiveStrategyRunner
 
     assert settings.min_trade_price == 750.0
-    assert settings.max_trade_price == 7000.0
+    assert settings.max_trade_price == 100000.0
     tracked = settings.get_tracked_symbols()
     assert len(tracked) == 64
     for sub in ("ITC", "ONGC", "GAIL", "PNB", "PETRONET", "NTPC", "NHPC"):

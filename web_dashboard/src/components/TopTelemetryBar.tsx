@@ -18,7 +18,7 @@ import {
   TrendingUp,
   Zap,
 } from "lucide-react";
-import { ClosedTrade, EngineStatus, FunnelStage, Position, Tick } from "@/types/telemetry";
+import { ClosedTrade, EngineStatus, FunnelStage, Position, SystemVersionInfo, Tick } from "@/types/telemetry";
 import { ConnectionStatus } from "@/hooks/useTrillionaireStream";
 import { getIstClockString, isIstCutoffWindow } from "@/lib/istTime";
 import { computeOpenPositionMetrics } from "@/lib/pnl";
@@ -151,6 +151,8 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   
 
   const [kiteUserId, setKiteUserId] = React.useState<string>("");
+  const [systemVersion, setSystemVersion] = React.useState<SystemVersionInfo | null>(null);
+  const [restartingSystem, setRestartingSystem] = React.useState<boolean>(false);
 
   React.useEffect(() => {
     const adminKey = process.env.NEXT_PUBLIC_ADMIN_KEY || "trillionaire-local-admin-123";
@@ -162,7 +164,45 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
         if (d?.kite_user_id) setKiteUserId(d.kite_user_id);
       })
       .catch(() => {});
+
+    let cancelled = false;
+    const checkVersion = () => {
+      fetch("/api/v1/system/version")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((v: SystemVersionInfo | null) => {
+          if (!cancelled && v) setSystemVersion(v);
+        })
+        .catch(() => {});
+    };
+
+    checkVersion();
+    const timer = setInterval(checkVersion, 30000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, []);
+
+  const handleRestartToUpdate = async () => {
+    if (restartingSystem) return;
+    setRestartingSystem(true);
+    try {
+      const adminKey = process.env.NEXT_PUBLIC_ADMIN_KEY || "trillionaire-local-admin-123";
+      const res = await fetch("/api/v1/system/restart", {
+        method: "POST",
+        headers: { "X-API-Key": adminKey },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && (data.status === "restarted" || data.status === "restarting" || data.ok)) {
+        setSystemVersion((prev) => (prev ? { ...prev, update_available: false } : prev));
+        onRefresh();
+      }
+    } catch {
+      // Ignore network hiccup during restart
+    } finally {
+      setRestartingSystem(false);
+    }
+  };
 
 
   return (
@@ -483,6 +523,19 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             )}
 
             {/* Settings & Credentials Modal Trigger */}
+            {systemVersion?.update_available && (
+              <button
+                type="button"
+                disabled={restartingSystem}
+                onClick={handleRestartToUpdate}
+                title={`New approved version ready (${systemVersion.boot_commit} -> ${systemVersion.latest_commit}). Click to Restart & Apply Live.`}
+                className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/60 text-amber-200 font-mono text-xs font-semibold flex items-center space-x-1.5 transition shadow-sm shadow-amber-500/15 animate-pulse disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 text-amber-300 ${restartingSystem ? "animate-spin" : ""}`} />
+                <span>Restart to Update</span>
+              </button>
+            )}
+
             <button
               onClick={() => onOpenSettingsModal()}
               title="Configure API Keys, Mode & Capital Tier"

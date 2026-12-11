@@ -58,9 +58,13 @@ class Settings(BaseSettings):
     gemini_api_key: str = Field(default="", description="Google Gemini API key for pre-market headline triage")
     news_api_key: str = Field(default="", description="Financial news feed API key (optional)")
 
-    # Telegram Bot & Operator Security
+    # Telegram Bot, WhatsApp Admin Alerts & Operator Security
     telegram_bot_token: str = Field(default="", description="Telegram Bot API token for mobile push alerts")
     telegram_chat_id: str = Field(default="", description="Authorized Telegram Chat ID for alerts and /kill command")
+    whatsapp_phone: str = Field(default="", description="Admin WhatsApp phone number in E.164 format (e.g. +91...)")
+    whatsapp_provider: str = Field(default="callmebot", description="WhatsApp alert provider: 'callmebot' or 'meta_cloud'")
+    whatsapp_api_key: str = Field(default="", description="CallMeBot API key or Meta WhatsApp Cloud Bearer token")
+    whatsapp_alerts_enabled: bool = Field(default=False, description="Enable real-time Base Bible Watchdog WhatsApp alerts")
     trillionaire_admin_key: str = Field(
         default="trillionaire-dev-secret-key-change-in-prod",
         description="Admin API Secret Key for Mutating /control/* Endpoints",
@@ -99,7 +103,7 @@ class Settings(BaseSettings):
         description="Minimum stock share price (INR) alias for backward compatibility",
     )
     max_trade_price: float = Field(
-        default=7000.0,
+        default=100000.0,
         description="Maximum stock share price (INR) alias for backward compatibility",
     )
     min_daily_adr_rupees: float = Field(
@@ -111,7 +115,7 @@ class Settings(BaseSettings):
         description="Maximum fraction (0.70 = 70%) of daily ADR breathing space allowed to be consumed before blocking new entries",
     )
     max_single_trade_notional: float = Field(
-        default=250000.0,
+        default=150000.0,
         description="Maximum single-trade notional exposure cap (INR) on TIER_0_PAPER",
     )
     risk_per_trade_pct: float = Field(
@@ -141,16 +145,24 @@ class Settings(BaseSettings):
         description="Enable MORNING_GAP_FILL overnight gap reversal strategy (09:30-11:00 IST)",
     )
     max_daily_trades: int = Field(
-        default=6,
-        description="Maximum total new trade entries allowed per IST trading session across all strategies",
+        default=20,
+        description="Maximum total new trade entries allowed per IST trading session (0 = unlimited)",
     )
     max_positions: int = Field(
-        default=3,
-        description="Max concurrent open positions dedicated to main M5 strategies",
+        default=5,
+        description="Max concurrent open positions dedicated to main strategies",
     )
     max_scalp_positions: int = Field(
         default=2,
         description="Dedicated concurrent open slots for isolated NIFTY50_SCALP strategy",
+    )
+    min_entry_confidence: float = Field(
+        default=0.50,
+        description="Minimum signal conviction fraction (0.50 = 50%) required before opening a new trade",
+    )
+    high_confidence_threshold: float = Field(
+        default=0.80,
+        description="Conviction threshold (0.80 = 80%) above which full-target runner exempts early PROFIT_LOCK/partial exits",
     )
     max_gross_leverage: float = Field(
         default=4.5,
@@ -293,6 +305,99 @@ settings = Settings()
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_ENV_FILE = ROOT_DIR / ".env"
+RUNTIME_RULES_FILE = ROOT_DIR / "research_lab" / "artifacts" / "runtime_rules.json"
+
+
+def _apply_runtime_dict_to_settings(data: Dict[str, Any]) -> None:
+    """Applies a coerced key/value dictionary onto the global settings singleton."""
+    from enum import Enum as _Enum
+
+    for field_name, raw_val in data.items():
+        if field_name not in settings.model_fields or raw_val is None:
+            continue
+        current_val = getattr(settings, field_name)
+        if isinstance(current_val, _Enum):
+            try:
+                setattr(settings, field_name, type(current_val)(str(raw_val)))
+            except Exception:
+                pass
+        elif isinstance(current_val, bool):
+            if isinstance(raw_val, bool):
+                parsed = raw_val
+            else:
+                parsed = str(raw_val).strip().lower() in ("true", "1", "yes", "on")
+            setattr(settings, field_name, parsed)
+        elif isinstance(current_val, float):
+            try:
+                setattr(settings, field_name, float(raw_val))
+            except Exception:
+                pass
+        elif isinstance(current_val, int):
+            try:
+                setattr(settings, field_name, int(float(raw_val)))
+            except Exception:
+                pass
+        elif isinstance(current_val, str) or current_val is None:
+            setattr(settings, field_name, str(raw_val))
+
+
+def persist_runtime_rules_json(
+    updates: Dict[str, Any],
+    rules_path: Optional[Path] = None,
+) -> Path:
+    """
+    Persists live UI rule overrides cleanly to research_lab/artifacts/runtime_rules.json
+    so rule changes survive container/engine restarts without editing .env or code.
+    """
+    import json as _json
+
+    target = rules_path or RUNTIME_RULES_FILE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload: Dict[str, Any] = {}
+    if target.exists():
+        try:
+            loaded = _json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                payload = loaded
+        except Exception:
+            payload = {}
+
+    secret_fields = {
+        "kite_api_key",
+        "kite_api_secret",
+        "kite_access_token",
+        "kite_password",
+        "kite_totp_secret",
+        "gemini_api_key",
+        "news_api_key",
+        "telegram_bot_token",
+        "whatsapp_api_key",
+        "trillionaire_admin_key",
+    }
+    for k, v in updates.items():
+        if v is None or k in secret_fields:
+            continue
+        payload[k] = v.value if hasattr(v, "value") else v
+
+    target.write_text(_json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return target
+
+
+def sync_runtime_rules_from_json(rules_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Loads saved UI rule overrides from runtime_rules.json onto global settings."""
+    import json as _json
+
+    target = rules_path or RUNTIME_RULES_FILE
+    if not target.exists():
+        return {}
+    try:
+        data = _json.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {}
+        _apply_runtime_dict_to_settings(data)
+        return data
+    except Exception:
+        return {}
 
 
 def persist_env_updates(updates: Dict[str, Any], env_path: Optional[Path] = None) -> None:
@@ -400,34 +505,7 @@ def sync_runtime_settings_from_redis(redis_url: Optional[str] = None) -> Dict[st
         data = _json.loads(raw)
         if not isinstance(data, dict):
             return {}
-        for field_name, raw_val in data.items():
-            if field_name not in settings.model_fields:
-                continue
-            current_val = getattr(settings, field_name)
-            from enum import Enum as _Enum
-            if isinstance(current_val, _Enum):
-                try:
-                    setattr(settings, field_name, type(current_val)(str(raw_val)))
-                except Exception:
-                    pass
-            elif isinstance(current_val, bool):
-                if isinstance(raw_val, bool):
-                    parsed = raw_val
-                else:
-                    parsed = str(raw_val).strip().lower() in ("true", "1", "yes", "on")
-                setattr(settings, field_name, parsed)
-            elif isinstance(current_val, float):
-                try:
-                    setattr(settings, field_name, float(raw_val))
-                except Exception:
-                    pass
-            elif isinstance(current_val, int):
-                try:
-                    setattr(settings, field_name, int(raw_val))
-                except Exception:
-                    pass
-            elif isinstance(current_val, str) or current_val is None:
-                setattr(settings, field_name, str(raw_val))
+        _apply_runtime_dict_to_settings(data)
         return data
     except Exception:
         return {}

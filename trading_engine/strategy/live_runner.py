@@ -283,6 +283,7 @@ class LiveStrategyRunner:
         cpr_range: Optional[Tuple[float, float]],
         sector_aligned: Optional[bool],
         check_macd: bool = False,
+        is_entry: bool = True,
     ) -> ConfidenceResult:
         """Shared 5-factor confidence calculator for entry signals and open-position updates."""
         ema_hist = self._ema20_history.get(symbol)
@@ -302,6 +303,7 @@ class LiveStrategyRunner:
             sector_aligned=sector_aligned,
             macd_30m_aligned=m30_ok,
             macd_1h_aligned=m1h_ok,
+            is_entry=is_entry,
         )
 
     async def _refresh_open_position_confidence(self, symbol: str, candle: Candle) -> None:
@@ -327,6 +329,7 @@ class LiveStrategyRunner:
             cpr_range=cpr_b,
             sector_aligned=sector_aligned,
             check_macd=True,
+            is_entry=False,
         )
         if pos.confidence == conf_res.confidence and pos.confidence_breakdown == conf_res.breakdown:
             return
@@ -805,11 +808,23 @@ class LiveStrategyRunner:
                 cpr_range=cpr_b,
                 sector_aligned=dir_sector_aligned,
                 check_macd=False,
+                is_entry=True,
             )
             signal.confidence = conf_res.confidence
             signal.metadata["confidence_pct"] = conf_res.score_pct
             signal.metadata["confidence_tier"] = conf_res.tier
             signal.metadata["confidence_breakdown"] = conf_res.breakdown
+
+            min_entry_raw = float(getattr(settings, "min_entry_confidence", 0.50))
+            min_entry_conf = max(0.50, min_entry_raw / 100.0 if min_entry_raw > 1.0 else min_entry_raw)
+            if float(signal.confidence) < min_entry_conf:
+                msg = (
+                    f"Confidence {float(signal.confidence) * 100:.0f}% below minimum entry gate "
+                    f"{min_entry_conf * 100:.0f}%"
+                )
+                logger.info(f"[MIN CONFIDENCE BLOCKED] {sym} {signal.side.value}: {msg}")
+                await self._record_funnel_log(candle, profile, "SIGNAL", False, msg)
+                return None
 
             # Choppy-Lunch Volume Filter: Keep scanning 100 stocks, require RVOL >= 2.0 for new entries in 11:45-13:15 IST
             bar_ist = (
@@ -1014,7 +1029,9 @@ class LiveStrategyRunner:
         pos = self.open_positions.get(sym) if self.open_positions else None
         if pos is None or getattr(pos, "strategy_name", None) == "NIFTY50_SCALP" or candle.vwap is None or candle.vwap <= 0:
             return
-        if getattr(pos, "confidence", None) is not None and float(pos.confidence) >= 0.80:
+        high_conf_raw = float(getattr(settings, "high_confidence_threshold", 0.80))
+        high_conf_thresh = high_conf_raw / 100.0 if high_conf_raw > 1.0 else high_conf_raw
+        if getattr(pos, "confidence", None) is not None and float(pos.confidence) >= high_conf_thresh:
             return
 
         profile = self.profiles.get(sym)

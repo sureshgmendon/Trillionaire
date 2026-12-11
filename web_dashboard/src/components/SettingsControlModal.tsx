@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import {
   AlertTriangle,
+  Bell,
   CheckCircle,
   Clock,
   ExternalLink,
@@ -12,6 +13,7 @@ import {
   Radio,
   RefreshCw,
   Save,
+  Send,
   Server,
   Shield,
   Sliders,
@@ -33,7 +35,7 @@ interface SettingsControlModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSettingsSaved?: () => void;
-  initialTab?: "execution" | "broker" | "alerts";
+  initialTab?: "execution" | "rules" | "broker" | "alerts";
   milestones?: PipelineMilestones | null;
   sentinelSummary?: SentinelSummary | null;
   tokenExpired?: boolean;
@@ -63,8 +65,18 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
   const [minTradePrice, setMinTradePrice] = useState<string>("750");
   const [maxTradePrice, setMaxTradePrice] = useState<string>("100000");
   const [minDailyAdrRupees, setMinDailyAdrRupees] = useState<string>("10");
+  const [maxDailyTrades, setMaxDailyTrades] = useState<string>("20");
+  const [maxOpenPositions, setMaxOpenPositions] = useState<string>("5");
+  const [maxPositionValueInr, setMaxPositionValueInr] = useState<string>("150000");
+  const [minEntryConfidencePct, setMinEntryConfidencePct] = useState<string>("50");
+  const [highConfidenceThresholdPct, setHighConfidenceThresholdPct] = useState<string>("80");
   const [enforceTop20Watchlist, setEnforceTop20Watchlist] = useState(false);
   const [enableProfitLock, setEnableProfitLock] = useState(true);
+  const [whatsappPhone, setWhatsappPhone] = useState("");
+  const [whatsappProvider, setWhatsappProvider] = useState<"callmebot" | "meta_cloud">("callmebot");
+  const [whatsappApiKey, setWhatsappApiKey] = useState("");
+  const [whatsappAlertsEnabled, setWhatsappAlertsEnabled] = useState(false);
+  const [testingWhatsapp, setTestingWhatsapp] = useState(false);
   const [kiteApiKey, setKiteApiKey] = useState("");
   const [kiteApiSecret, setKiteApiSecret] = useState("");
   const [kiteUserId, setKiteUserId] = useState("");
@@ -85,7 +97,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
   const [enableEarlyTrendExit, setEnableEarlyTrendExit] = useState(false);
   const [entryStartTimeIst, setEntryStartTimeIst] = useState<"09:25" | "09:30">("09:25");
 
-  const [activeTab, setActiveTab] = useState<"execution" | "broker" | "alerts">(initialTab || "execution");
+  const [activeTab, setActiveTab] = useState<"execution" | "rules" | "broker" | "alerts">(initialTab || "execution");
   const [confirmLiveMode, setConfirmLiveMode] = useState(false);
 
   const apiUrl = getApiBaseUrl();
@@ -117,21 +129,31 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           setRiskPerTradePct(String(data.risk_per_trade_pct ?? 0.35));
           setMinTradePrice(String(data.min_stock_price ?? data.min_trade_price ?? 750));
           setMaxTradePrice(String(data.max_stock_price ?? data.max_trade_price ?? 100000));
-          setMinDailyAdrRupees(String(data.min_daily_adr_rupees ?? 10));
+          setMinDailyAdrRupees(String(data.min_daily_adr_rupees ?? data.min_daily_adr ?? 10));
+          setMaxDailyTrades(String(data.max_daily_trades ?? 20));
+          setMaxOpenPositions(String(data.max_open_positions ?? data.max_positions ?? 5));
+          setMaxPositionValueInr(String(data.max_position_value_inr ?? data.max_single_trade_notional ?? 150000));
+          const minConf = data.min_entry_confidence ?? 0.5;
+          setMinEntryConfidencePct(String(Math.round((minConf <= 1 ? minConf * 100 : minConf) * 10) / 10));
+          const highConf = data.high_confidence_threshold ?? 0.8;
+          setHighConfidenceThresholdPct(String(Math.round((highConf <= 1 ? highConf * 100 : highConf) * 10) / 10));
           setEnforceTop20Watchlist(data.enforce_top20_watchlist ?? false);
           setEnableProfitLock(data.enable_profit_lock ?? true);
           setKiteUserId(data.kite_user_id || "");
-          setEnableTrendStrategy(data.enable_trend_strategy ?? true);
-          setEnableMeanReversionStrategy(data.enable_mean_reversion_strategy ?? true);
-          setEnableRvolBreakoutStrategy(data.enable_rvol_breakout_strategy ?? true);
-          setEnableGapFillStrategy(data.enable_gap_fill_strategy ?? true);
-          setEnableProfitTradeManager(data.enable_profit_trade_manager ?? true);
+          setEnableTrendStrategy(data.enable_trend_momentum ?? data.enable_trend_strategy ?? true);
+          setEnableMeanReversionStrategy(data.enable_mean_reversion ?? data.enable_mean_reversion_strategy ?? true);
+          setEnableRvolBreakoutStrategy(data.enable_high_rvol_breakout ?? data.enable_rvol_breakout_strategy ?? true);
+          setEnableGapFillStrategy(data.enable_morning_gap_fill ?? data.enable_gap_fill_strategy ?? true);
+          setEnableProfitTradeManager(data.enable_profit_only_watcher ?? data.enable_profit_trade_manager ?? true);
           setEnablePartialBooking(data.enable_partial_booking ?? true);
           setEnableLunchVolumeFilter(data.enable_lunch_volume_filter ?? true);
           setEnableVisionFilter(data.enable_vision_filter ?? true);
           setEnableNifty50Scalp(data.enable_nifty50_scalp ?? true);
           setEnableEarlyTrendExit(data.enable_early_trend_exit ?? false);
           setEntryStartTimeIst(data.entry_start_time_ist === "09:30" ? "09:30" : "09:25");
+          setWhatsappPhone(data.whatsapp_phone || "");
+          setWhatsappProvider(data.whatsapp_provider === "meta_cloud" ? "meta_cloud" : "callmebot");
+          setWhatsappAlertsEnabled(Boolean(data.whatsapp_alerts_enabled));
         } else {
           setToastMsg({ type: "error", text: "Failed to load settings from engine API" });
         }
@@ -163,16 +185,24 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
       enable_profit_lock: enableProfitLock,
       enforce_top20_watchlist: enforceTop20Watchlist,
       enable_trend_strategy: enableTrendStrategy,
+      enable_trend_momentum: enableTrendStrategy,
       enable_mean_reversion_strategy: enableMeanReversionStrategy,
+      enable_mean_reversion: enableMeanReversionStrategy,
       enable_rvol_breakout_strategy: enableRvolBreakoutStrategy,
+      enable_high_rvol_breakout: enableRvolBreakoutStrategy,
       enable_gap_fill_strategy: enableGapFillStrategy,
+      enable_morning_gap_fill: enableGapFillStrategy,
       enable_profit_trade_manager: enableProfitTradeManager,
+      enable_profit_only_watcher: enableProfitTradeManager,
       enable_partial_booking: enablePartialBooking,
       enable_lunch_volume_filter: enableLunchVolumeFilter,
       enable_vision_filter: enableVisionFilter,
       enable_nifty50_scalp: enableNifty50Scalp,
       enable_early_trend_exit: enableEarlyTrendExit,
       entry_start_time_ist: entryStartTimeIst,
+      whatsapp_phone: whatsappPhone.trim(),
+      whatsapp_provider: whatsappProvider,
+      whatsapp_alerts_enabled: whatsappAlertsEnabled,
     };
 
     const parsedCapital = parseFloat(allocatedCapital);
@@ -196,7 +226,31 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
     const parsedMinAdr = parseFloat(minDailyAdrRupees);
     if (!Number.isNaN(parsedMinAdr) && parsedMinAdr >= 0) {
       payload.min_daily_adr_rupees = parsedMinAdr;
+      payload.min_daily_adr = parsedMinAdr;
     }
+    const parsedMaxDaily = parseInt(maxDailyTrades, 10);
+    if (!Number.isNaN(parsedMaxDaily) && parsedMaxDaily >= 0) {
+      payload.max_daily_trades = parsedMaxDaily;
+    }
+    const parsedMaxOpen = parseInt(maxOpenPositions, 10);
+    if (!Number.isNaN(parsedMaxOpen) && parsedMaxOpen >= 1) {
+      payload.max_open_positions = parsedMaxOpen;
+      payload.max_positions = parsedMaxOpen;
+    }
+    const parsedMaxVal = parseFloat(maxPositionValueInr);
+    if (!Number.isNaN(parsedMaxVal) && parsedMaxVal > 0) {
+      payload.max_position_value_inr = parsedMaxVal;
+      payload.max_single_trade_notional = parsedMaxVal;
+    }
+    const parsedMinConf = parseFloat(minEntryConfidencePct);
+    if (!Number.isNaN(parsedMinConf) && parsedMinConf >= 0) {
+      payload.min_entry_confidence = parsedMinConf > 1 ? parsedMinConf / 100 : parsedMinConf;
+    }
+    const parsedHighConf = parseFloat(highConfidenceThresholdPct);
+    if (!Number.isNaN(parsedHighConf) && parsedHighConf >= 0) {
+      payload.high_confidence_threshold = parsedHighConf > 1 ? parsedHighConf / 100 : parsedHighConf;
+    }
+    if (whatsappApiKey.trim()) payload.whatsapp_api_key = whatsappApiKey.trim();
 
     if (kiteApiKey.trim()) payload.kite_api_key = kiteApiKey.trim();
     if (kiteApiSecret.trim()) payload.kite_api_secret = kiteApiSecret.trim();
@@ -220,7 +274,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
       if (res.ok) {
         const data = await res.json();
         setCurrentSettings(data.settings);
-        setToastMsg({ type: "success", text: "Settings saved to .env & engine reloaded!" });
+        setToastMsg({ type: "success", text: "Live rules & settings applied immediately!" });
         // Clear sensitive input fields after save
         setKiteApiKey("");
         setKiteApiSecret("");
@@ -228,6 +282,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
         setKiteTotpSecret("");
         setGeminiApiKey("");
         setTelegramBotToken("");
+        setWhatsappApiKey("");
         setConfirmLiveMode(false);
         if (onSettingsSaved) onSettingsSaved();
         setTimeout(() => setToastMsg(null), 4000);
@@ -239,6 +294,38 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
       setToastMsg({ type: "error", text: `Save error: ${e.message}` });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestWhatsapp = async () => {
+    setTestingWhatsapp(true);
+    setToastMsg(null);
+    try {
+      const res = await fetch(`${apiUrl}/api/v1/watchdog/test-whatsapp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-API-Key": adminKey,
+        },
+        body: JSON.stringify({
+          phone: whatsappPhone.trim() || undefined,
+          provider: whatsappProvider,
+          api_key: whatsappApiKey.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        setToastMsg({ type: "success", text: "Test WhatsApp alert sent! Check your phone." });
+      } else {
+        setToastMsg({
+          type: "error",
+          text: data.detail || data.error || "WhatsApp test failed — verify Phone & API Key.",
+        });
+      }
+    } catch (e: any) {
+      setToastMsg({ type: "error", text: `WhatsApp test error: ${e.message}` });
+    } finally {
+      setTestingWhatsapp(false);
     }
   };
 
@@ -317,7 +404,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex border-b border-cockpit-border bg-cockpit-surface/40 px-6">
+        <div className="flex flex-wrap border-b border-cockpit-border bg-cockpit-surface/40 px-6">
           <button
             onClick={() => setActiveTab("execution")}
             className={`py-2.5 px-4 text-xs font-medium border-b-2 transition flex items-center space-x-1.5 ${
@@ -328,6 +415,18 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           >
             <Server className="h-3.5 w-3.5" />
             <span>Execution & Capital</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab("rules")}
+            className={`py-2.5 px-4 text-xs font-medium border-b-2 transition flex items-center space-x-1.5 ${
+              activeTab === "rules"
+                ? "border-emerald-400 text-emerald-300 font-bold"
+                : "border-transparent text-cockpit-muted hover:text-white"
+            }`}
+          >
+            <Shield className="h-3.5 w-3.5" />
+            <span>Rules & Strategies</span>
           </button>
 
           <button
@@ -424,7 +523,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                     </label>
                     <div className="grid grid-cols-2 gap-3">
                       {[
-                        { id: "TIER_0_PAPER", name: "TIER 0 (PAPER)", cap: "₹5,00,000 Virtual", pos: "3 Main + 2 Scalp (6 Trades/Day Max)" },
+                        { id: "TIER_0_PAPER", name: "TIER 0 (PAPER)", cap: "₹5,00,000 Virtual", pos: `${maxOpenPositions || 5} Open (${maxDailyTrades === "0" ? "∞" : maxDailyTrades || 20}/Day)` },
                         { id: "TIER_1_MICRO", name: "TIER 1 (MICRO)", cap: "₹1,00,000 Live", pos: "Max 2 Pos" },
                         { id: "TIER_2_GROWTH", name: "TIER 2 (GROWTH)", cap: "₹5,00,000 Live", pos: "Max 3 Pos" },
                         { id: "TIER_3_SCALE", name: "TIER 3 (SCALE)", cap: "₹10,00,000 Live", pos: "Max 4 Pos" },
@@ -516,42 +615,225 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                           className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
                         />
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("rules")}
+                        className="bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/40 rounded-lg p-3 text-left transition flex flex-col justify-center"
+                      >
+                        <span className="text-[11px] font-bold text-emerald-300">Open Live Rules & Strategies →</span>
+                        <span className="text-[10px] text-slate-300 font-sans mt-0.5">
+                          Trade limits, confidence %, 5 strategies, safety boosters & WhatsApp alerts
+                        </span>
+                      </button>
                     </div>
                   </div>
+                </div>
+              )}
 
-                  {/* Trading Strategies (Enable / Disable) */}
+              {/* Tab 2: Live Rules & Strategies Control Center */}
+              {activeTab === "rules" && (
+                <div className="space-y-5">
+                  {/* Trade Limits & Price Controls */}
                   <div className="bg-slate-950/70 border border-cockpit-border rounded-xl p-4 space-y-3">
                     <div className="flex items-center justify-between">
                       <label className="text-[11px] font-bold text-cockpit-muted uppercase tracking-wider">
-                        Trading Strategies (Enable / Disable)
+                        Trade Limits, Price Band & Confidence Rules
                       </label>
-                      <span className="text-[10px] text-cyan-400 font-mono">Persisted in .env</span>
+                      <span className="text-[10px] text-emerald-400 font-mono">Saved to runtime_rules.json • Live Hot-Reload</span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-white uppercase mb-0.5">
+                          Max Trades Per Day
+                        </label>
+                        <p className="text-[10px] text-slate-400 font-sans mb-2">
+                          Daily new entry cap (set 0 for unlimited).
+                        </p>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={maxDailyTrades}
+                          onChange={(e) => setMaxDailyTrades(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
+                        />
+                      </div>
+
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-white uppercase mb-0.5">
+                          Max Open Trades at Once
+                        </label>
+                        <p className="text-[10px] text-slate-400 font-sans mb-2">
+                          Maximum simultaneous active positions.
+                        </p>
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={maxOpenPositions}
+                          onChange={(e) => setMaxOpenPositions(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
+                        />
+                      </div>
+
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-white uppercase mb-0.5">
+                          Max Position Value (₹)
+                        </label>
+                        <p className="text-[10px] text-slate-400 font-sans mb-2">
+                          Maximum rupee notional size per single trade.
+                        </p>
+                        <input
+                          type="number"
+                          min="5000"
+                          step="5000"
+                          value={maxPositionValueInr}
+                          onChange={(e) => setMaxPositionValueInr(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
+                        />
+                      </div>
+
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-white uppercase mb-0.5">
+                          Min Stock Price (₹)
+                        </label>
+                        <p className="text-[10px] text-slate-400 font-sans mb-2">
+                          Lowest stock price allowed (default ₹750).
+                        </p>
+                        <input
+                          type="number"
+                          min="0"
+                          step="50"
+                          value={minTradePrice}
+                          onChange={(e) => setMinTradePrice(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
+                        />
+                      </div>
+
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-white uppercase mb-0.5">
+                          Max Stock Price (₹)
+                        </label>
+                        <p className="text-[10px] text-slate-400 font-sans mb-2">
+                          Highest stock price allowed (default ₹1,00,000).
+                        </p>
+                        <input
+                          type="number"
+                          min="100"
+                          step="500"
+                          value={maxTradePrice}
+                          onChange={(e) => setMaxTradePrice(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
+                        />
+                      </div>
+
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-white uppercase mb-0.5">
+                          Minimum Daily Movement (₹)
+                        </label>
+                        <p className="text-[10px] text-slate-400 font-sans mb-2">
+                          Minimum 14-day Average Daily Range (ADR).
+                        </p>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={minDailyAdrRupees}
+                          onChange={(e) => setMinDailyAdrRupees(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
+                        />
+                      </div>
+
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-white uppercase mb-0.5">
+                          Risk Per Trade (%)
+                        </label>
+                        <p className="text-[10px] text-slate-400 font-sans mb-2">
+                          Capital % risked per 1R Stop-Loss (default 0.35%).
+                        </p>
+                        <input
+                          type="number"
+                          min="0.05"
+                          max="5.0"
+                          step="0.05"
+                          value={riskPerTradePct}
+                          onChange={(e) => setRiskPerTradePct(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
+                        />
+                      </div>
+
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-white uppercase mb-0.5">
+                          Minimum Entry Confidence (%)
+                        </label>
+                        <p className="text-[10px] text-slate-400 font-sans mb-2">
+                          Blocks new trades scoring below this % (default 50%).
+                        </p>
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="5"
+                          value={minEntryConfidencePct}
+                          onChange={(e) => setMinEntryConfidencePct(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
+                        />
+                      </div>
+
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-white uppercase mb-0.5">
+                          High-Confidence Ride Threshold (%)
+                        </label>
+                        <p className="text-[10px] text-slate-400 font-sans mb-2">
+                          Trades ≥ this % skip early exits &amp; ride full Target (default 80%).
+                        </p>
+                        <input
+                          type="number"
+                          min="50"
+                          max="100"
+                          step="5"
+                          value={highConfidenceThresholdPct}
+                          onChange={(e) => setHighConfidenceThresholdPct(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-cockpit-blue"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 5 Trading Strategies (Enable / Disable) */}
+                  <div className="bg-slate-950/70 border border-cockpit-border rounded-xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-bold text-cockpit-muted uppercase tracking-wider">
+                        5 Trading Strategies (ON / OFF)
+                      </label>
+                      <span className="text-[10px] text-cyan-400 font-mono">Instant Candle-Close Effect</span>
                     </div>
                     <div className="space-y-2">
                       {[
                         {
-                          key: "enable_trend_strategy",
+                          key: "enable_trend_momentum",
                           label: "Trend Momentum",
                           desc: "Joins strong 5-minute opening range breakouts aligned with sector momentum.",
                           val: enableTrendStrategy,
                           setter: setEnableTrendStrategy,
                         },
                         {
-                          key: "enable_mean_reversion_strategy",
+                          key: "enable_mean_reversion",
                           label: "Mean Reversion",
                           desc: "Fades overextended intraday stretches back toward VWAP on low-ADX stocks.",
                           val: enableMeanReversionStrategy,
                           setter: setEnableMeanReversionStrategy,
                         },
                         {
-                          key: "enable_rvol_breakout_strategy",
-                          label: "High RVOL Breakout",
+                          key: "enable_high_rvol_breakout",
+                          label: "High-Volume Breakout",
                           desc: "Captures institutional volume surges (RVOL >= 2.0) breaking key intraday levels.",
                           val: enableRvolBreakoutStrategy,
                           setter: setEnableRvolBreakoutStrategy,
                         },
                         {
-                          key: "enable_gap_fill_strategy",
+                          key: "enable_morning_gap_fill",
                           label: "Morning Gap-Fill",
                           desc: "Trades morning opening gaps (09:30–11:00 IST) reverting toward prior close.",
                           val: enableGapFillStrategy,
@@ -559,8 +841,8 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                         },
                         {
                           key: "enable_nifty50_scalp",
-                          label: "Quick Scalp (1m)",
-                          desc: "Fast 1-minute pullback scalps on liquid NIFTY 50 leaders.",
+                          label: "Quick Scalp",
+                          desc: "Fast 1-minute pullback scalps on liquid NIFTY 50 leaders with 30m+1h MACD agreement.",
                           val: enableNifty50Scalp,
                           setter: setEnableNifty50Scalp,
                         },
@@ -592,16 +874,15 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Filters & Profit Boosters (Persisted in .env) */}
+                  {/* 5 Safety Boosters + Guardrails */}
                   <div className="bg-slate-950/70 border border-cockpit-border rounded-xl p-4 space-y-3">
                     <div className="flex items-center justify-between">
                       <label className="text-[11px] font-bold text-cockpit-muted uppercase tracking-wider">
-                        Filters & Profit Boosters (Persisted in .env)
+                        5 Safety Boosters &amp; Session Guardrails
                       </label>
                       <span className="text-[10px] text-cyan-400 font-mono">Live Hot-Reload</span>
                     </div>
 
-                    {/* Opening Bell Entry Start Time */}
                     <div className="p-2.5 rounded-lg bg-cockpit-surface border border-cockpit-border flex items-center justify-between gap-3">
                       <div className="min-w-0">
                         <div className="text-xs font-bold text-white">Opening Bell Start Time (IST)</div>
@@ -630,53 +911,53 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                     <div className="space-y-2">
                       {[
                         {
-                          key: "enforce_top20_watchlist",
-                          label: "Restrict to Top-20 Nifty 50 Watchlist",
-                          desc: "When OFF (default), scans all 100 universe stocks within your Min–Max Stock Price band (₹750–₹1,00,000); turn ON for strictly Top 20 Nifty 50 stocks.",
-                          val: enforceTop20Watchlist,
-                          setter: setEnforceTop20Watchlist,
-                        },
-                        {
-                          key: "enable_profit_lock",
-                          label: "+₹5,000 (+1.0%) Profit-Lock & +₹6,000 Bonus Ladder",
-                          desc: "Arms at +₹5,000 (+1.0%). Before 11:30 IST with >=60% win rate, builds a +₹1,000 buffer to +₹6,000 then trades 0.5x size up to +₹7,500 while guarding a hard +₹5,000 floor; slower days lock a +₹4,500 trailing floor.",
-                          val: enableProfitLock,
-                          setter: setEnableProfitLock,
-                        },
-                        {
-                          key: "enable_profit_trade_manager",
-                          label: "Profit-Only Active Trade Manager",
-                          desc: "On winning positions only: steps SL halfway at 50% to TP and extends TP +1R when near target with RVOL >= 1.5.",
+                          key: "enable_profit_only_watcher",
+                          label: "Profit-Only Watcher",
+                          desc: "On winning standard trades: steps SL halfway at 50% to TP and extends TP +1R when momentum surges.",
                           val: enableProfitTradeManager,
                           setter: setEnableProfitTradeManager,
                         },
                         {
                           key: "enable_partial_booking",
-                          label: "50% Partial Profit Booking (+1R)",
-                          desc: "Books half of shares at +1R profit and moves Stop Loss on the remaining 50% runner to breakeven.",
+                          label: "50% Partial Booking",
+                          desc: "Books half of shares at +1R profit on standard trades (< High Confidence) and moves SL to breakeven.",
                           val: enablePartialBooking,
                           setter: setEnablePartialBooking,
                         },
                         {
+                          key: "enable_early_trend_exit",
+                          label: "Early Trend Exit",
+                          desc: "Exits standard positions early on M5 close if stock crosses back across VWAP and sector flips against trade.",
+                          val: enableEarlyTrendExit,
+                          setter: setEnableEarlyTrendExit,
+                        },
+                        {
                           key: "enable_lunch_volume_filter",
-                          label: "Choppy-Lunch Volume Filter (11:45–13:15 IST)",
-                          desc: "Keeps scanning all 100 stocks, but blocks new entries during lunch unless relative volume is RVOL >= 2.0.",
+                          label: "Lunch Volume Filter",
+                          desc: "Blocks new entries during choppy lunch hours (11:45–13:15 IST) unless relative volume is RVOL >= 2.0.",
                           val: enableLunchVolumeFilter,
                           setter: setEnableLunchVolumeFilter,
                         },
                         {
                           key: "enable_vision_filter",
-                          label: "Gemini Vision Chart Trap Filter",
-                          desc: "Inspects the M5 candlestick chart PNG before order entry to veto obvious double-top or exhaustion traps.",
+                          label: "AI Chart Trap Check",
+                          desc: "Uses Gemini Vision on M5 candlestick PNGs before entry to veto obvious double-top or exhaustion traps.",
                           val: enableVisionFilter,
                           setter: setEnableVisionFilter,
                         },
                         {
-                          key: "enable_early_trend_exit",
-                          label: "Early Trend-Break Exit (M5)",
-                          desc: "Exits open position early on M5 close if stock crosses back across VWAP AND parent sector flips against position.",
-                          val: enableEarlyTrendExit,
-                          setter: setEnableEarlyTrendExit,
+                          key: "enable_profit_lock",
+                          label: "Portfolio +₹5,000 Profit-Lock",
+                          desc: "Arms daily profit lock at +₹5,000 (+1.0%) to protect gains on standard positions (80%+ trades exempt).",
+                          val: enableProfitLock,
+                          setter: setEnableProfitLock,
+                        },
+                        {
+                          key: "enforce_top20_watchlist",
+                          label: "Restrict to Top-20 Nifty 50 Watchlist",
+                          desc: "When OFF (default), scans all 64+ stocks in your price band; turn ON to scan only Top 20 Nifty 50 stocks.",
+                          val: enforceTop20Watchlist,
+                          setter: setEnforceTop20Watchlist,
                         },
                       ].map((item) => (
                         <div
@@ -705,10 +986,95 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                       ))}
                     </div>
                   </div>
+
+                  {/* Admin WhatsApp Alerts */}
+                  <div className="bg-slate-950/70 border border-emerald-500/30 rounded-xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center space-x-2">
+                        <Bell className="h-4 w-4 text-emerald-400" />
+                        <label className="text-[11px] font-bold text-white uppercase tracking-wider">
+                          Admin WhatsApp Alerts (24/7 Base Bible Watchdog)
+                        </label>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setWhatsappAlertsEnabled(!whatsappAlertsEnabled)}
+                        aria-pressed={whatsappAlertsEnabled}
+                        className={`px-3 py-1 rounded-full text-[11px] font-bold border transition ${
+                          whatsappAlertsEnabled
+                            ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/50"
+                            : "bg-slate-800 text-slate-400 border-slate-700"
+                        }`}
+                      >
+                        {whatsappAlertsEnabled ? "ENABLED" : "DISABLED"}
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-400 font-sans">
+                      Receive instant plain-English WhatsApp alerts whenever the Watchdog detects a Base Bible rule violation.
+                    </p>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-cockpit-muted uppercase mb-1">
+                          WhatsApp Phone (+91...)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="+9198XXXXXXXX"
+                          value={whatsappPhone}
+                          onChange={(e) => setWhatsappPhone(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-emerald-400"
+                        />
+                      </div>
+
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-cockpit-muted uppercase mb-1">
+                          Provider
+                        </label>
+                        <select
+                          value={whatsappProvider}
+                          onChange={(e) => setWhatsappProvider(e.target.value as "callmebot" | "meta_cloud")}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-emerald-400"
+                        >
+                          <option value="callmebot">CallMeBot (Free API)</option>
+                          <option value="meta_cloud">Meta WhatsApp Cloud API</option>
+                        </select>
+                      </div>
+
+                      <div className="bg-cockpit-surface border border-cockpit-border rounded-lg p-3">
+                        <label className="block text-[10px] font-bold text-cockpit-muted uppercase mb-1">
+                          API Key {currentSettings?.has_whatsapp_key ? `(${currentSettings.whatsapp_api_key_masked})` : ""}
+                        </label>
+                        <input
+                          type="password"
+                          placeholder={currentSettings?.has_whatsapp_key ? "Stored (enter to replace)" : "CallMeBot / Meta Token"}
+                          value={whatsappApiKey}
+                          onChange={(e) => setWhatsappApiKey(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded bg-cockpit-bg border border-cockpit-border text-white text-xs font-mono focus:outline-none focus:border-emerald-400"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={testingWhatsapp}
+                        onClick={handleTestWhatsapp}
+                        className="px-3.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/50 text-emerald-300 text-xs font-bold flex items-center space-x-1.5 transition disabled:opacity-50"
+                      >
+                        {testingWhatsapp ? (
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Send className="h-3.5 w-3.5" />
+                        )}
+                        <span>Test WhatsApp Alert</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
 
-              {/* Tab 2: Market Data Feeder & Zerodha Kite Connect */}
+              {/* Tab 3: Market Data Feeder & Zerodha Kite Connect */}
               {activeTab === "broker" && (
                 <div className="space-y-4">
                   {/* Market Data Feeder Card: Strictly Zerodha Kite Connect */}
@@ -1190,7 +1556,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
               className="px-5 py-2 rounded-lg bg-cockpit-blue hover:bg-cockpit-blue/80 text-white font-bold text-xs tracking-wider transition flex items-center space-x-2 shadow-lg shadow-cockpit-blue/20"
             >
               {saving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-              <span>SAVE & APPLY SETTINGS</span>
+              <span>Save &amp; Apply Live</span>
             </button>
           </div>
         </div>

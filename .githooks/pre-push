@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# TRILLIONAIRE PRE-PUSH BASE BIBLE CONFLICT GATEKEEPER
+# Runs scripts/check_bible_rules.py before allowing any push to origin.
+# ==============================================================================
+
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+cd "$REPO_ROOT"
+
+if command -v python3 >/dev/null 2>&1; then
+  PYTHON_BIN="python3"
+elif command -v python >/dev/null 2>&1; then
+  PYTHON_BIN="python"
+else
+  echo "[PRE-PUSH ERROR] Python executable not found to run scripts/check_bible_rules.py." >&2
+  exit 1
+fi
+
+"$PYTHON_BIN" "${REPO_ROOT}/scripts/check_bible_rules.py" --repo-root "${REPO_ROOT}"

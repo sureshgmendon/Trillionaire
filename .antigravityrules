@@ -1,0 +1,6 @@
+# AntiGravity Base Bible Governance Rules
+
+1. ALWAYS read `BIBLE_RULES.md` at repository root before modifying any strategy, risk, execution, watchlist, or settings code.
+2. ALWAYS run `python scripts/check_bible_rules.py` before committing or pushing to `origin/main`.
+3. If a proposed code change, test fix, or configuration change would weaken or violate ANY rule in `BIBLE_RULES.md` (R1: `min_entry_confidence >= 50%`, R2: `80%+` high-confidence protection across all strategies, R3: clean `>= ₹750` universe up to `₹1,00,000`, R4: `max_daily_trades >= 15` / `max_positions >= 5`, R5: all 5 strategies & 5 boosters toggleable), **STOP immediately and ask the user for explicit approval** before committing or pushing.
+4. Keep `.githooks/pre-push` active (`git config core.hooksPath .githooks`) and never bypass hooks (`--no-verify`) without explicit operator consent.

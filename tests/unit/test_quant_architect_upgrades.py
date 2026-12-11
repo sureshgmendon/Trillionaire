@@ -301,7 +301,7 @@ async def test_lunch_volume_filter_and_strategy_toggles(monkeypatch):
     assert settings.min_stock_price == 750.0
     assert settings.max_stock_price == 100000.0
     assert settings.min_trade_price == 750.0
-    assert settings.max_trade_price == 7000.0
+    assert settings.max_trade_price == 100000.0
     assert settings.enable_trend_strategy is True
     assert settings.enable_mean_reversion_strategy is True
     assert settings.enable_rvol_breakout_strategy is True
@@ -540,9 +540,9 @@ async def test_positive_expectancy_gate_trade_cap_30m_cooldown_and_5k_profit_loc
         enable_profit_lock=True,
     )
     assert settings.risk_per_trade_pct == 0.0035
-    assert settings.max_daily_trades == 6
-    assert gk.max_daily_trades == 6
-    assert gk.max_open_positions == 3
+    assert settings.max_daily_trades == 20
+    assert gk.max_daily_trades == 20
+    assert gk.max_open_positions == 5
     assert gk.max_scalp_positions == 2
 
     t0 = datetime.now(IST_TZ).replace(hour=10, minute=5, second=0, microsecond=0)
@@ -578,25 +578,27 @@ async def test_positive_expectancy_gate_trade_cap_30m_cooldown_and_5k_profit_loc
     )
     assert gk.calculate_position_size(tiny_edge) == 0
 
-    # 2) Valid 1.8R signal sizes Rs.1,750 risk budget (0.35% of Rs.5,00,000) cleanly
+    # 2) Valid 1.8R signal sizes Rs.1,750 risk budget (0.35% of Rs.5,00,000) capped by Rs.1,50,000 notional
     good_sig = Signal(
         signal_id="sig-good-rr",
         tradingsymbol="INFY",
         parent_index="NIFTY IT",
         side=Side.BUY,
         entry_price=1800.0,
-        stop_loss=1784.0,     # Rs.16 SL -> 1750 // 16 = 109 shares (Rs.1,96,200 <= Rs.2.5L cap)
-        target_price=1828.8,  # Rs.28.80 TP (1.8R) -> gross +Rs.3,139.20 -> nets ~+Rs.2,900
+        stop_loss=1784.0,     # Rs.16 SL -> min(1750 // 16 = 109, 150000 // 1800 = 83) = 83 shares
+        target_price=1828.8,  # Rs.28.80 TP (1.8R) -> gross +Rs.2,390.40
         confidence=0.90,
         strategy_name="TREND_MOMENTUM",
         generated_at_ist=t0,
     )
     qty = gk.calculate_position_size(good_sig)
-    assert qty == 109
+    assert qty == 83
 
-    # 3) OrderManager: 30m post-trade cooldown (even on winners), flip-flop ban, and max_daily_trades=6 cap
+    # 3) OrderManager: 30m post-trade cooldown (even on winners), flip-flop ban, and explicit max_daily_trades=6 cap
+    gk.max_daily_trades = 6
     broker = PaperBroker(event_bus=bus)
     om = OrderManager(event_bus=bus, broker=broker, risk_gatekeeper=gk, enable_oco_brackets=False, max_orders_per_sec=25)
+    om.max_daily_trades = 6
     for sym_i, px_i in [("INFY", 1800.0), ("TCS", 3800.0), ("LT", 4000.0), ("SBIN", 1100.0), ("HDFCBANK", 1600.0), ("AXISBANK", 1200.0), ("ICICIBANK", 1300.0)]:
         broker.set_latest_tick(Tick(instrument_token=1, tradingsymbol=sym_i, timestamp_ist=t0, ltp=px_i, volume=1000, bid=px_i - 0.1, ask=px_i + 0.1))
 
