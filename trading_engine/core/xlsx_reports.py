@@ -2,7 +2,7 @@
 Trillionaire Reporting Engine - Multi-Tab XLSX Workbook Generator & Date-Wise Archive
 Generates institutional multi-worksheet Excel (.xlsx) workbooks via openpyxl:
 1. Trillionaire_Evaluation_Report_{label}.xlsx -> Tabs: All | Eval | Stock | Sector | Signal
-2. Trillionaire_PL_Report_{label}.xlsx         -> Tabs: PL Report | Executed Orders
+2. Trillionaire_PL_Report_{label}.xlsx         -> Tabs: PL Report | Executed Orders | Rule Audit
 Stores daily EOD finalized reports under research_lab/artifacts/reports/{YYYY}/{MM}/{YYYY-MM-DD}/
 and aggregates historical archives + live intraday buffers across custom or preset date ranges.
 """
@@ -42,6 +42,7 @@ EVAL_HEADERS = [
 PL_HEADERS = [
     "Product",
     "Instruments",
+    "Side",
     "Qty",
     "Entry",
     "Target",
@@ -54,6 +55,17 @@ PL_HEADERS = [
     "Status / Reason",
     "Date",
     "Time (IST)",
+]
+
+RULE_AUDIT_HEADERS = [
+    "Code",
+    "Rule ID",
+    "Category",
+    "Rule Title",
+    "Status",
+    "Violations",
+    "Last Violation (IST)",
+    "Details / Description",
 ]
 
 
@@ -352,14 +364,17 @@ def _prepare_pl_rows(
         if not d_str:
             d_str = fmt_date
         eff_status = _normalize_pl_exit_status(ct.get("exit_reason") or "CLOSED", pnl_val)
+        ct_side = str(ct.get("side") or "BUY").upper()
+        ct_qty_abs = abs(int(ct.get("filled_qty") or 0))
+        ct_qty_signed = -ct_qty_abs if ct_side in ("SELL", "SHORT") else ct_qty_abs
         rows.append({
             "date": d_str,
             "time_ist": t_str,
             "product": str(ct.get("product") or "MIS"),
             "instrument": str(ct.get("symbol") or ct.get("instrument") or ""),
             "strategy_name": str(ct.get("strategy_name") or ""),
-            "side": str(ct.get("side") or ""),
-            "qty": int(ct.get("filled_qty") or 0),
+            "side": ct_side,
+            "qty": ct_qty_signed,
             "avg_price": round(float(ct.get("entry_price") or 0.0), 2),
             "ltp": round(float(ct.get("actual_exit_price") or 0.0), 2),
             "sl_price": round(float(ct.get("sl_price") or 0.0), 2),
@@ -384,8 +399,10 @@ def build_pl_report_workbook(
     net_total: float,
     is_live: bool = False,
     live_hhmm: Optional[str] = None,
+    rule_checklist: Optional[List[Dict[str, Any]]] = None,
+    rule_violations: Optional[List[Dict[str, Any]]] = None,
 ) -> Workbook:
-    """Builds 2-tab Trillionaire_PL_Report workbook: PL Report | Executed Orders."""
+    """Builds 3-tab Trillionaire_PL_Report workbook: PL Report | Executed Orders | Rule Audit."""
     wb = Workbook()
     default_ws = wb.active
 
@@ -400,17 +417,19 @@ def build_pl_report_workbook(
         sl_px = float(r.get("sl_price") or 0.0)
         tp_px = float(r.get("target_price") or 0.0)
         pnl_val = float(r.get("pnl") or 0.0)
+        side_str = str(r.get("side") or ("SELL" if int(r.get("qty") or 0) < 0 else "BUY")).upper()
         bar_str, is_profit = _format_pl_bar(
             entry=entry_px,
             ltp=ltp_px,
             sl=sl_px,
             target=tp_px,
-            side=str(r.get("side") or "BUY"),
+            side=side_str,
             pnl=pnl_val,
         )
         ws_pl.append([
             r.get("product", "MIS"),
             r.get("instrument", ""),
+            side_str,
             r.get("qty", 0),
             entry_px,
             tp_px,
@@ -425,28 +444,36 @@ def build_pl_report_workbook(
             r.get("time_ist", ""),
         ])
         row_idx = ws_pl.max_row
+        is_sell = side_str in ("SELL", "SHORT")
+        ws_pl.cell(row=row_idx, column=3).font = Font(bold=True, size=9, color="B91C1C" if is_sell else "047857")
+        ws_pl.cell(row=row_idx, column=3).fill = PatternFill(
+            start_color="FCE8E6" if is_sell else "E6F4EA",
+            end_color="FCE8E6" if is_sell else "E6F4EA",
+            fill_type="solid",
+        )
         bar_font = Font(bold=True, size=9, color="047857" if is_profit else "B91C1C")
         bar_fill = PatternFill(
             start_color="E6F4EA" if is_profit else "FCE8E6",
             end_color="E6F4EA" if is_profit else "FCE8E6",
             fill_type="solid",
         )
-        ws_pl.cell(row=row_idx, column=8).font = bar_font
-        ws_pl.cell(row=row_idx, column=8).fill = bar_fill
-        ws_pl.cell(row=row_idx, column=8).alignment = Alignment(horizontal="center", vertical="center")
-        ws_pl.cell(row=row_idx, column=9).font = Font(bold=True, size=10, color="047857" if is_profit else "B91C1C")
+        ws_pl.cell(row=row_idx, column=9).font = bar_font
+        ws_pl.cell(row=row_idx, column=9).fill = bar_fill
+        ws_pl.cell(row=row_idx, column=9).alignment = Alignment(horizontal="center", vertical="center")
+        ws_pl.cell(row=row_idx, column=10).font = Font(bold=True, size=10, color="047857" if is_profit else "B91C1C")
         status_str = str(r.get("status") or "").upper()
         if status_str in ("PROFIT_LOCK", "TARGET_HIT"):
-            ws_pl.cell(row=row_idx, column=12).font = Font(bold=True, size=9, color="047857")
-            ws_pl.cell(row=row_idx, column=12).fill = PatternFill(start_color="E6F4EA", end_color="E6F4EA", fill_type="solid")
+            ws_pl.cell(row=row_idx, column=13).font = Font(bold=True, size=9, color="047857")
+            ws_pl.cell(row=row_idx, column=13).fill = PatternFill(start_color="E6F4EA", end_color="E6F4EA", fill_type="solid")
         elif status_str == "SL_HIT":
-            ws_pl.cell(row=row_idx, column=12).font = Font(bold=True, size=9, color="B91C1C")
-            ws_pl.cell(row=row_idx, column=12).fill = PatternFill(start_color="FCE8E6", end_color="FCE8E6", fill_type="solid")
+            ws_pl.cell(row=row_idx, column=13).font = Font(bold=True, size=9, color="B91C1C")
+            ws_pl.cell(row=row_idx, column=13).fill = PatternFill(start_color="FCE8E6", end_color="FCE8E6", fill_type="solid")
 
     total_row_idx = ws_pl.max_row + 1
     ws_pl.append([
         "TOTAL",
         f"Realized: {realized_total:+.2f} | Unrealized: {unrealized_total:+.2f}",
+        "",
         "",
         "",
         "",
@@ -521,6 +548,60 @@ def build_pl_report_workbook(
         ws_ord.oddHeader.right.text = f"LIVE AS OF {live_hhmm} IST"
     _autofit_columns(ws_ord)
 
+    # 3. Rule Audit Sheet (26-Rule Master Freeze Checklist + Violation Log)
+    ws_audit = wb.create_sheet(title="Rule Audit")
+    ws_audit.sheet_properties.tabColor = "0F766E"
+    _style_sheet(ws_audit, RULE_AUDIT_HEADERS, header_color="0F172A")
+    checklist = rule_checklist
+    if checklist is None:
+        try:
+            from trading_engine.risk.bible_watchdog import BibleWatchdog
+
+            checklist = BibleWatchdog().get_rule_checklist()
+        except Exception:
+            checklist = []
+
+    for rule in checklist:
+        status_val = str(rule.get("status") or "PASS").upper()
+        v_msg = rule.get("last_violation") or rule.get("description") or ""
+        ws_audit.append([
+            rule.get("code", ""),
+            rule.get("rule_id", ""),
+            rule.get("category", ""),
+            rule.get("title", ""),
+            status_val,
+            int(rule.get("violation_count") or 0),
+            rule.get("last_violation_ist") or "—",
+            v_msg,
+        ])
+        r_idx = ws_audit.max_row
+        is_pass = status_val == "PASS"
+        ws_audit.cell(row=r_idx, column=5).font = Font(bold=True, size=9, color="047857" if is_pass else "B91C1C")
+        ws_audit.cell(row=r_idx, column=5).fill = PatternFill(
+            start_color="E6F4EA" if is_pass else "FCE8E6",
+            end_color="E6F4EA" if is_pass else "FCE8E6",
+            fill_type="solid",
+        )
+
+    if rule_violations:
+        ws_audit.append([])
+        ws_audit.append(["LOG", "TIMESTAMP IST", "RULE ID", "SYMBOL", "SEVERITY", "MESSAGE", "", ""])
+        for v in rule_violations:
+            ws_audit.append([
+                "VIOLATION",
+                v.get("timestamp_ist", ""),
+                v.get("rule_id", ""),
+                v.get("symbol", ""),
+                v.get("severity", "HIGH"),
+                v.get("message", ""),
+                "",
+                "",
+            ])
+
+    if is_live and live_hhmm:
+        ws_audit.oddHeader.right.text = f"LIVE AS OF {live_hhmm} IST"
+    _autofit_columns(ws_audit)
+
     wb.remove(default_ws)
     return wb
 
@@ -539,6 +620,8 @@ def archive_daily_reports(
     orders: List[Any],
     ticks: Optional[Dict[str, Any]] = None,
     reports_dir: Optional[Path] = None,
+    rule_checklist: Optional[List[Dict[str, Any]]] = None,
+    rule_violations: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Path]:
     """
     Writes finalized daily 5-tab Evaluation & 2-tab PL Report XLSX workbooks
@@ -562,6 +645,8 @@ def archive_daily_reports(
         unrealized_total=unreal_tot,
         net_total=net_tot,
         is_live=False,
+        rule_checklist=rule_checklist,
+        rule_violations=rule_violations,
     )
     pl_path = target_dir / f"Trillionaire_PL_Report_{date_iso}.xlsx"
     pl_tmp = pl_path.with_suffix(".tmp.xlsx")
@@ -665,22 +750,45 @@ def _read_archived_pl_and_orders(file_path: Path) -> Tuple[List[Dict[str, Any]],
                 if not any(vals) or str(vals[0] or "").upper() == "TOTAL":
                     continue
                 if is_product_first:
-                    q_val = int(vals[2] or 0)
-                    pl_rows.append({
-                        "product": str(vals[0] or "MIS"),
-                        "instrument": str(vals[1] or ""),
-                        "qty": q_val,
-                        "side": "SELL" if q_val < 0 else "BUY",
-                        "avg_price": float(vals[3] or 0.0),
-                        "target_price": float(vals[4] or 0.0),
-                        "ltp": float(vals[5] or 0.0),
-                        "sl_price": float(vals[6] or 0.0),
-                        "pnl": float(vals[8] or 0.0),
-                        "chg_pct": float(vals[9] or 0.0),
-                        "strategy_name": str(vals[10] or "") if len(vals) > 10 else "",
-                        "status": str(vals[11] or "") if len(vals) > 11 else "",
-                        "date": str(vals[12] or "") if len(vals) > 12 else "",
-                    })
+                    has_side_col = len(header_vals) >= 15 or any(
+                        str(h or "").strip().lower() == "side" for h in header_vals
+                    )
+                    if has_side_col:
+                        q_val = int(vals[3] or 0)
+                        side_v = str(vals[2] or ("SELL" if q_val < 0 else "BUY")).upper()
+                        pl_rows.append({
+                            "product": str(vals[0] or "MIS"),
+                            "instrument": str(vals[1] or ""),
+                            "side": side_v,
+                            "qty": q_val,
+                            "avg_price": float(vals[4] or 0.0),
+                            "target_price": float(vals[5] or 0.0),
+                            "ltp": float(vals[6] or 0.0),
+                            "sl_price": float(vals[7] or 0.0),
+                            "pnl": float(vals[9] or 0.0),
+                            "chg_pct": float(vals[10] or 0.0),
+                            "strategy_name": str(vals[11] or "") if len(vals) > 11 else "",
+                            "status": str(vals[12] or "") if len(vals) > 12 else "",
+                            "date": str(vals[13] or "") if len(vals) > 13 else "",
+                            "time_ist": str(vals[14] or "") if len(vals) > 14 else "",
+                        })
+                    else:
+                        q_val = int(vals[2] or 0)
+                        pl_rows.append({
+                            "product": str(vals[0] or "MIS"),
+                            "instrument": str(vals[1] or ""),
+                            "qty": q_val,
+                            "side": "SELL" if q_val < 0 else "BUY",
+                            "avg_price": float(vals[3] or 0.0),
+                            "target_price": float(vals[4] or 0.0),
+                            "ltp": float(vals[5] or 0.0),
+                            "sl_price": float(vals[6] or 0.0),
+                            "pnl": float(vals[8] or 0.0),
+                            "chg_pct": float(vals[9] or 0.0),
+                            "strategy_name": str(vals[10] or "") if len(vals) > 10 else "",
+                            "status": str(vals[11] or "") if len(vals) > 11 else "",
+                            "date": str(vals[12] or "") if len(vals) > 12 else "",
+                        })
                 elif has_strategy_col:
                     pl_rows.append({
                         "date": str(vals[0] or ""),
@@ -829,6 +937,7 @@ def export_reports_xlsx(
     net_tot = round(real_tot + unreal_tot, 2)
     combined_orders = archived_orders + live_orders
 
+    wd = getattr(engine, "bible_watchdog", None) if engine is not None else None
     wb = build_pl_report_workbook(
         pl_rows=combined_pl,
         executed_orders=combined_orders,
@@ -837,6 +946,8 @@ def export_reports_xlsx(
         net_total=net_tot,
         is_live=is_live,
         live_hhmm=live_hhmm,
+        rule_checklist=wd.get_rule_checklist() if wd is not None else None,
+        rule_violations=wd.list_violations(limit=200) if wd is not None else None,
     )
     filename = f"Trillionaire_PL_Report_{label}{live_suffix}.xlsx"
     return _workbook_to_bytes(wb), filename, is_live, live_label

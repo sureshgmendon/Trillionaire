@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import uuid
 from loguru import logger
 
+from research_lab.profiler.indian_charges import calculate_mis_net_pnl
 from shared.constants import IST_TZ
 from shared.enums import OrderStatus, OrderType, Side, Timeframe
 from shared.exceptions import RateLimitExceededException
@@ -780,6 +781,28 @@ class OrderManager:
             )
             return None
 
+        # Never trigger individual PROFIT_LOCK exits on tiny moves (< +1R net or net loss after MIS charges)
+        if "PROFIT_LOCK" in reason_upper and "FLOOR_REACHED" not in reason_upper:
+            check_px = float(tick.ltp if tick is not None else pos.ltp)
+            orig_sl_px = float(pos.initial_sl_price or self._initial_sl.get(symbol) or pos.stop_loss)
+            one_r_inr = abs(float(pos.average_entry_price) - orig_sl_px) * int(pos.quantity)
+            try:
+                est_net = calculate_mis_net_pnl(
+                    entry_price=float(pos.average_entry_price),
+                    exit_price=check_px,
+                    quantity=int(pos.quantity),
+                    side=pos.side,
+                ).net_pnl
+            except Exception:
+                dir_sign = 1.0 if pos.side == Side.BUY else -1.0
+                est_net = (check_px - float(pos.average_entry_price)) * int(pos.quantity) * dir_sign
+            if est_net <= 0 or (one_r_inr > 0 and est_net < one_r_inr):
+                logger.info(
+                    f"[PROFIT_LOCK BLOCKED] {symbol}: Net unrealized Rs.{est_net:.2f} "
+                    f"< +1R target Rs.{one_r_inr:.2f} after MIS charges"
+                )
+                return None
+
         if symbol in self._exiting_symbols:
             logger.debug(f"Exit already in progress for {symbol}")
             return None
@@ -1074,14 +1097,38 @@ class OrderManager:
                     self._persist_closed_trade_to_redis(closed_record)
 
                     if is_partial_leg:
-                        # 50% Partial Booking at +1R: reduce remaining qty, move runner SL to breakeven, sync OCO legs
-                        pos.quantity = pos.quantity - filled_qty
+                        # 50% Partial Booking at +1R: reduce remaining qty, preserve/set post-tax breakeven SL, sync OCO legs
+                        rem_qty = pos.quantity - filled_qty
+                        pos.quantity = rem_qty
                         pos.realized_pnl = round(pos.realized_pnl + realized_pnl, 2)
                         pos.partial_booked = True
-                        pos.stop_loss = pos.average_entry_price
+                        is_long_pos = pos.side == Side.BUY
+                        already_post_tax_be = (
+                            (pos.stop_loss > pos.average_entry_price)
+                            if is_long_pos
+                            else (pos.stop_loss < pos.average_entry_price)
+                        )
+                        if not already_post_tax_be:
+                            try:
+                                rt_c = float(
+                                    calculate_mis_net_pnl(
+                                        entry_price=pos.average_entry_price,
+                                        exit_price=exit_price,
+                                        quantity=max(1, rem_qty + filled_qty),
+                                        side=pos.side,
+                                    ).total_charges
+                                )
+                                c_per_sh = round(rt_c / max(1, rem_qty + filled_qty), 2)
+                            except Exception:
+                                c_per_sh = 0.0
+                            pos.stop_loss = (
+                                round(pos.average_entry_price + c_per_sh, 2)
+                                if is_long_pos
+                                else round(pos.average_entry_price - c_per_sh, 2)
+                            )
                         self._breakeven_advanced[sym] = True
                         self._bracket_sl[sym] = pos.stop_loss
-                        dir_sign = 1.0 if pos.side == Side.BUY else -1.0
+                        dir_sign = 1.0 if is_long_pos else -1.0
                         pos.unrealized_pnl = round(
                             (pos.ltp - pos.average_entry_price) * pos.quantity * dir_sign, 2
                         )
@@ -1092,9 +1139,12 @@ class OrderManager:
                             self._persist_realized_pnl_to_redis(self.risk_gatekeeper.realized_daily_pnl)
                         await self.sync_oco_exit_legs(sym)
                         self._notify_state_change()
+                        await self.bus.publish(
+                            PositionUpdatedEvent(symbol=sym, position=pos, timestamp_ist=datetime.now(IST_TZ))
+                        )
                         logger.info(
                             f"[PARTIAL BOOKING 50%] {sym} booked {filled_qty} shares @ Rs.{exit_price:.2f} "
-                            f"(Realized: Rs.{realized_pnl:,.2f}); remaining {pos.quantity} shares SL -> Breakeven Rs.{pos.stop_loss:.2f}"
+                            f"(Realized: Rs.{realized_pnl:,.2f}); remaining {pos.quantity} shares SL -> Post-Tax BE Rs.{pos.stop_loss:.2f}"
                         )
                     else:
                         # Full Exit: Immediately cancel opposite paired OCO leg (if any) so zero orphan orders remain
@@ -1246,10 +1296,11 @@ class OrderManager:
         is_long = pos.side == Side.BUY
         price = float(candle.close)
         gain = (price - entry) if is_long else (entry - price)
+        live_unrealized = round(gain * pos.quantity, 2)
         tp_dist = (orig_tp - entry) if is_long else (entry - orig_tp)
 
-        # STRICT PROFIT-ONLY GUARD: never alter losing or breakeven positions
-        if gain <= 0 or tp_dist <= 0:
+        # STRICT PROFIT-ONLY GUARD: never alter losing or flat positions
+        if pos.unrealized_pnl < 0 or live_unrealized <= 0 or gain <= 0 or tp_dist <= 0:
             return None
 
         progress = gain / tp_dist
@@ -1309,6 +1360,10 @@ class OrderManager:
 
         if legs_changed:
             await self.sync_oco_exit_legs(sym)
+            self._notify_state_change()
+            await self.bus.publish(
+                PositionUpdatedEvent(symbol=sym, position=pos, timestamp_ist=candle.timestamp_ist)
+            )
         return action_taken
 
     async def on_tick(self, event: TickEvent) -> None:
@@ -1352,6 +1407,7 @@ class OrderManager:
             pos.strategy_name == "NIFTY50_SCALP"
             and getattr(settings, "enable_profit_trade_manager", True)
             and not pos.halfway_sl_stepped
+            and pos.unrealized_pnl > 0
             and not (pos.confidence is not None and float(pos.confidence) >= _hc_thresh)
         ):
             orig_tp = float(pos.original_target_price or self._initial_tp.get(sym) or pos.target_price)
@@ -1366,25 +1422,47 @@ class OrderManager:
                     sl_changed = True
                 pos.halfway_sl_stepped = True
 
-        # 1. Check +1R Profit Milestone -> 50% Partial Booking & Breakeven Advance
-        hit_1r = (
-            tick.ltp >= (pos.average_entry_price + initial_r)
+        # 1. Check +1R Net Profit Milestone (after estimated MIS round-trip charges) -> 50% Partial Booking & Post-Tax Breakeven
+        try:
+            rt_breakdown = calculate_mis_net_pnl(
+                entry_price=pos.average_entry_price,
+                exit_price=tick.ltp,
+                quantity=pos.quantity,
+                side=pos.side,
+            )
+            rt_charges = float(rt_breakdown.total_charges)
+            net_unrealized = float(rt_breakdown.net_pnl)
+        except Exception:
+            rt_charges = 0.0
+            net_unrealized = pos.unrealized_pnl
+
+        one_r_total = initial_r * pos.quantity
+        hit_1r_net = net_unrealized >= one_r_total and net_unrealized > 0
+        charges_per_share = round(rt_charges / max(1, pos.quantity), 2)
+        post_tax_breakeven = (
+            round(pos.average_entry_price + charges_per_share, 2)
             if is_long
-            else tick.ltp <= (pos.average_entry_price - initial_r)
+            else round(pos.average_entry_price - charges_per_share, 2)
         )
+
         # HIGH confidence (80%-100%) lets 100% of shares ride to Target (no +1R 50% partial booking);
-        # STD confidence (50%-79%) keeps 50% partial profit booking at +1R, while breakeven trail protects all non-scalps.
+        # STD confidence (50%-79%) books 50% at +1R net and moves SL to post-tax breakeven.
         is_high_confidence = pos.confidence is not None and float(pos.confidence) >= _hc_thresh
-        if hit_1r and pos.strategy_name != "NIFTY50_SCALP":
+        if hit_1r_net:
             if not self._breakeven_advanced.get(sym, False):
-                if (pos.stop_loss < pos.average_entry_price) if is_long else (pos.stop_loss > pos.average_entry_price):
-                    pos.stop_loss = pos.average_entry_price
+                improved_be = (
+                    (post_tax_breakeven > pos.stop_loss)
+                    if is_long
+                    else (post_tax_breakeven < pos.stop_loss)
+                )
+                if improved_be:
+                    pos.stop_loss = post_tax_breakeven
                     self._breakeven_advanced[sym] = True
                     self._bracket_sl[sym] = pos.stop_loss
                     sl_changed = True
                     logger.info(
-                        f"[1R TRAILING STOP ADVANCED] {sym} {pos.side.value} hit +1R (LTP={tick.ltp:.2f}). "
-                        f"Stop loss advanced to BREAKEVEN: Rs.{pos.stop_loss:.2f}"
+                        f"[1R POST-TAX BREAKEVEN] {sym} {pos.side.value} cleared +1R net (LTP={tick.ltp:.2f}). "
+                        f"SL moved to post-tax breakeven: Rs.{pos.stop_loss:.2f} (charges/sh Rs.{charges_per_share:.2f})"
                     )
 
             if (
@@ -1406,6 +1484,10 @@ class OrderManager:
 
         if sl_changed:
             await self.sync_oco_exit_legs(sym)
+            self._notify_state_change()
+            await self.bus.publish(
+                PositionUpdatedEvent(symbol=sym, position=pos, timestamp_ist=tick.timestamp_ist)
+            )
 
         # 2. Check Hard Stop Loss Trigger
         hit_sl = (tick.ltp <= pos.stop_loss) if is_long else (tick.ltp >= pos.stop_loss)

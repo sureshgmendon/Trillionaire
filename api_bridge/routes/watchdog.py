@@ -62,12 +62,24 @@ async def get_watchdog_violations(
     limit: int = Query(100, ge=1, le=500),
     engine: TrillionaireEngine = Depends(get_engine),
 ) -> Dict[str, Any]:
-    """Returns Base Bible rule violations logged in real time by BibleWatchdog."""
+    """Returns 26-rule checklist and violation entries logged in real time by BibleWatchdog."""
     wd = getattr(engine, "bible_watchdog", None)
-    violations = wd.list_violations(limit=limit) if wd is not None else []
+    if wd is None:
+        from trading_engine.risk.bible_watchdog import BibleWatchdog
+
+        wd = BibleWatchdog()
+    violations = wd.list_violations(limit=limit)
+    rules = wd.get_rule_checklist()
+    failed_count = sum(1 for r in rules if r["status"] == "FAIL")
     return {
         "count": len(violations),
         "violations": violations,
+        "rules": rules,
+        "summary": {
+            "total_rules": len(rules),
+            "passed": len(rules) - failed_count,
+            "failed": failed_count,
+        },
         "whatsapp_alerts_enabled": bool(getattr(settings, "whatsapp_alerts_enabled", False)),
         "timestamp_ist": datetime.now(IST_TZ).isoformat(),
     }

@@ -225,7 +225,7 @@ def test_multitab_xlsx_archive_and_date_range_export(tmp_path, monkeypatch):
     assert wb_eval["Stock"].max_row == 1
 
     wb_pl = load_workbook(paths["pl"])
-    assert wb_pl.sheetnames == ["PL Report", "Executed Orders"]
+    assert wb_pl.sheetnames == ["PL Report", "Executed Orders", "Rule Audit"]
     assert wb_pl["PL Report"].cell(row=wb_pl["PL Report"].max_row, column=1).value == "TOTAL"
     # Executed Orders sorted chronologically within stock (BUY Entry before SELL Exit)
     assert wb_pl["Executed Orders"].cell(row=2, column=3).value == "BUY"
@@ -252,7 +252,7 @@ def test_multitab_xlsx_archive_and_date_range_export(tmp_path, monkeypatch):
     )
     assert r_pl.status_code == 200
     wb_api_pl = load_workbook(BytesIO(r_pl.content))
-    assert wb_api_pl.sheetnames == ["PL Report", "Executed Orders"]
+    assert wb_api_pl.sheetnames == ["PL Report", "Executed Orders", "Rule Audit"]
 
 
 @pytest.mark.asyncio

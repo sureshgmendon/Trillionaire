@@ -44,6 +44,7 @@ class PortfolioRiskGatekeeper:
         max_scalp_positions: Optional[int] = None,
         max_daily_trades: Optional[int] = None,
         max_single_trade_notional: Optional[float] = None,
+        max_positions_per_sector: int = 1,
         profit_lock_arm_pct: Optional[float] = None,
         scalp_risk_pct: float = 0.002,
         flatten_handler: Optional[FlattenCallback] = None,
@@ -112,6 +113,8 @@ class PortfolioRiskGatekeeper:
             else getattr(settings, "profit_lock_arm_pct", 0.01)
         )
         self.scalp_risk_pct: float = scalp_risk_pct
+        self.max_positions_per_sector: int = max(0, int(max_positions_per_sector))
+        self._symbol_sector_map: Dict[str, str] = self._load_symbol_sector_map()
 
         # Active portfolio state
         self.realized_daily_pnl: float = 0.0
@@ -202,6 +205,36 @@ class PortfolioRiskGatekeeper:
         self.bonus_half_size_active = False
         self.current_trade_date = trade_date or datetime.now(IST_TZ).date()
         logger.info(f"PortfolioRiskGatekeeper reset for trade date: {self.current_trade_date}")
+
+    def _load_symbol_sector_map(self) -> Dict[str, str]:
+        """Builds a normalized symbol -> parent_index sector map from config/sector_map.yaml."""
+        mapping: Dict[str, str] = {}
+        try:
+            raw = settings.load_sector_map()
+            for item in raw.get("stocks") or []:
+                if not isinstance(item, dict):
+                    continue
+                sym = str(item.get("tradingsymbol") or "").strip().upper()
+                sec = str(item.get("parent_index") or "").strip().upper()
+                if sym and sec:
+                    mapping[sym] = sec
+            for sector_name, info in (raw.get("sectors") or {}).items():
+                if not isinstance(info, dict):
+                    continue
+                for sym in info.get("stocks") or []:
+                    mapping[str(sym).strip().upper()] = str(sector_name).strip().upper()
+        except Exception:
+            pass
+        return mapping
+
+    def get_sector_for_symbol(self, symbol: str, parent_index: Optional[str] = None) -> str:
+        """Resolves canonical sector index name for a symbol."""
+        sym_u = str(symbol or "").strip().upper()
+        if sym_u in self._symbol_sector_map:
+            return self._symbol_sector_map[sym_u]
+        if parent_index:
+            return str(parent_index).strip().upper()
+        return ""
 
     def register_position(self, position: Position) -> None:
         """Registers a newly opened or filled position."""
@@ -365,6 +398,24 @@ class PortfolioRiskGatekeeper:
                 f"[DUPLICATE LOCK] Cannot size {signal.tradingsymbol}: open position already exists"
             )
             return 0
+
+        # 3a-bis. Max 1 Open Position Per Sector Guard (prevents correlated sector overexposure)
+        if signal.parent_index and signal.tradingsymbol.upper() not in self._symbol_sector_map:
+            self._symbol_sector_map[signal.tradingsymbol.upper()] = str(signal.parent_index).strip().upper()
+        if self.max_positions_per_sector > 0:
+            sig_sector = self.get_sector_for_symbol(signal.tradingsymbol, signal.parent_index)
+            if sig_sector:
+                same_sector_open = [
+                    sym for sym in self.open_positions
+                    if self.get_sector_for_symbol(sym) == sig_sector
+                ]
+                if len(same_sector_open) >= self.max_positions_per_sector:
+                    logger.warning(
+                        f"[SECTOR GUARD REJECTED] Cannot size {signal.tradingsymbol}: "
+                        f"Already holding {len(same_sector_open)}/{self.max_positions_per_sector} "
+                        f"in {sig_sector} ({', '.join(same_sector_open)})"
+                    )
+                    return 0
 
         # 3b. Daily Overtrading Cap (default max_daily_trades = 6 across all strategies)
         total_trades_today = len(self.open_positions) + self.completed_trades_count

@@ -550,7 +550,7 @@ async def test_single_candle_close_subscription_and_gemini_routing(monkeypatch):
 
         async def post(self, url, json=None):
             called_urls.append(url)
-            if "gemini-3.8-flash" in url:
+            if "gemini-2.5-flash" in url:
                 return _FakeResp(404, {"error": "not found"})
             return _FakeResp(
                 200,
@@ -562,9 +562,9 @@ async def test_single_candle_close_subscription_and_gemini_routing(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
     res = await call_gemini_async(parts=[{"text": "hi"}])
     assert res["ok"] is True
-    assert res["model"] == "gemini-3.5-flash-lite"
-    assert "gemini-3.8-flash" in called_urls[0]
-    assert "gemini-3.5-flash-lite" in called_urls[1]
+    assert res["model"] == "gemini-2.0-flash"
+    assert "gemini-2.5-flash" in called_urls[0]
+    assert "gemini-2.0-flash" in called_urls[1]
 
 
 def test_portfolio_risk_isolated_scalp_slot_and_sizing():
@@ -857,6 +857,7 @@ def test_15_slots_10_main_plus_5_scalp_with_4_5x_leverage():
         max_open_positions=10,
         max_scalp_positions=5,
         max_daily_trades=15,
+        max_positions_per_sector=0,
     )
 
     main_syms = [
@@ -1052,9 +1053,9 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
     assert sig_buy.metadata["adr_tp_dist"] >= max(11.0, round(1.8 * sig_buy.metadata["adr_sl_dist"], 2))
     assert sig_buy.metadata["adr_tp_dist"] <= max(11.0, round(0.42 * adr_buy, 2), round(1.8 * sig_buy.metadata["adr_sl_dist"], 2))
 
-    # Updated P&L Report columns: Product | Instruments | Qty | Entry | Target | LTP | SL | PL BAR | PL | CHG
-    expected_prefix = ["Product", "Instruments", "Qty", "Entry", "Target", "LTP", "SL", "PL BAR", "PL", "CHG"]
-    assert PL_HEADERS[:10] == expected_prefix
+    # Updated P&L Report columns: Product | Instruments | Side | Qty | Entry | Target | LTP | SL | PL BAR | PL | CHG
+    expected_prefix = ["Product", "Instruments", "Side", "Qty", "Entry", "Target", "LTP", "SL", "PL BAR", "PL", "CHG"]
+    assert PL_HEADERS[:11] == expected_prefix
     ct = ClosedTrade(
         order_id="ord-gf-1",
         symbol="ICICIBANK",
@@ -1077,17 +1078,18 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
     assert rows[0]["time_ist"] == "09:45:00"
     wb = build_pl_report_workbook(rows, [], r_tot, u_tot, n_tot)
     ws = wb["PL Report"]
-    assert [ws.cell(row=1, column=i).value for i in range(1, 11)] == expected_prefix
-    assert ws.cell(row=1, column=14).value == "Time (IST)"
+    assert [ws.cell(row=1, column=i).value for i in range(1, 12)] == expected_prefix
+    assert ws.cell(row=1, column=15).value == "Time (IST)"
     assert ws.cell(row=2, column=1).value == "MIS"
     assert ws.cell(row=2, column=2).value == "ICICIBANK"
-    assert "+100%" in str(ws.cell(row=2, column=8).value)
-    assert ws.cell(row=2, column=9).value == 600.0
-    assert ws.cell(row=2, column=11).value == "MORNING_GAP_FILL"
-    assert ws.cell(row=2, column=14).value == "09:45:00"
+    assert ws.cell(row=2, column=3).value == "BUY"
+    assert "+100%" in str(ws.cell(row=2, column=9).value)
+    assert ws.cell(row=2, column=10).value == 600.0
+    assert ws.cell(row=2, column=12).value == "MORNING_GAP_FILL"
+    assert ws.cell(row=2, column=15).value == "09:45:00"
     assert ws.cell(row=ws.max_row, column=1).value == "TOTAL"
-    assert ws.cell(row=ws.max_row, column=8).value == "COMBINED TOTAL P&L"
-    assert ws.cell(row=ws.max_row, column=9).value == 600.0
+    assert ws.cell(row=ws.max_row, column=9).value == "COMBINED TOTAL P&L"
+    assert ws.cell(row=ws.max_row, column=10).value == 600.0
 
     # Trailing SL closing in net profit (> 0) renders PROFIT_LOCK, whereas losing SL stays SL_HIT
     ct_trail_win = ct.model_copy(update={"order_id": "ord-trail-win", "exit_reason": "SL_HIT", "realized_pnl": 320.0})
@@ -1768,9 +1770,9 @@ async def test_confidence_exit_scaling_and_real_exit_cancel_timestamps(monkeypat
     assert rel_entry_ord is not None and rel_entry_ord.executed_at_ist is not None
     assert infy_entry_ord is not None and infy_entry_ord.executed_at_ist is not None
 
-    # Move both to +1R (+20 on RELIANCE -> 3022; +10 on INFY -> 1511)
-    await bus.publish(TickEvent(tick=Tick(tradingsymbol="RELIANCE", instrument_token=1, ltp=3022.0, bid=3021.5, ask=3022.5, volume=1100, timestamp_ist=t_1r)))
-    await bus.publish(TickEvent(tick=Tick(tradingsymbol="INFY", instrument_token=2, ltp=1511.0, bid=1510.5, ask=1511.5, volume=1100, timestamp_ist=t_1r)))
+    # Move both to +1R net (+25 on RELIANCE -> 3025; +13 on INFY -> 1513)
+    await bus.publish(TickEvent(tick=Tick(tradingsymbol="RELIANCE", instrument_token=1, ltp=3025.0, bid=3024.5, ask=3025.5, volume=1100, timestamp_ist=t_1r)))
+    await bus.publish(TickEvent(tick=Tick(tradingsymbol="INFY", instrument_token=2, ltp=1513.0, bid=1512.5, ask=1513.5, volume=1100, timestamp_ist=t_1r)))
 
     # HIGH conviction RELIANCE keeps full 10 qty; STD conviction INFY books 50% (5 qty remains)
     assert om.open_positions["RELIANCE"].quantity == 10

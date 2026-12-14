@@ -162,6 +162,7 @@ class WeekdayMarketScheduler:
 
             om = getattr(self.engine, "order_manager", None)
             sr = getattr(self.engine, "strategy_runner", None)
+            wd = getattr(self.engine, "bible_watchdog", None)
             archive_daily_reports(
                 trade_date=target_date,
                 funnel_logs=list(getattr(sr, "funnel_logs", [])) if sr else [],
@@ -169,6 +170,8 @@ class WeekdayMarketScheduler:
                 open_positions=list(getattr(om, "open_positions", {}).values()) if om else [],
                 orders=list(getattr(om, "orders", {}).values()) if om else [],
                 ticks=dict(getattr(om, "_latest_ticks", {})) if om else {},
+                rule_checklist=wd.get_rule_checklist() if wd is not None else None,
+                rule_violations=wd.list_violations(limit=200) if wd is not None else None,
             )
         except Exception as exc:
             logger.error(f"[SCHEDULER 03:35 PM] Daily XLSX archiving error: {exc}")

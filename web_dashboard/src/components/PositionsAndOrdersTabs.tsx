@@ -3,6 +3,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import {
   Activity,
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -11,12 +12,15 @@ import {
   Minimize2,
   Pencil,
   PieChart,
+  RefreshCw,
   Search,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import { isIstCutoffWindow } from "@/lib/istTime";
 import { computeOpenPositionMetrics } from "@/lib/pnl";
 import { DownloadReportsControl } from "@/components/DownloadReportsControl";
+import { getApiBaseUrl } from "@/hooks/useTrillionaireStream";
 import {
   AnomalyAlert,
   ClosedTrade,
@@ -341,9 +345,33 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
   onCancelOrder,
   onModifyOrder,
 }) => {
-  const [activeTab, setActiveTab] = useState<"OPEN" | "EXECUTED" | "REPORT">("OPEN");
+  const [activeTab, setActiveTab] = useState<"OPEN" | "EXECUTED" | "REPORT" | "RULE_AUDIT">("OPEN");
   const [executedSearch, setExecutedSearch] = useState("");
+  const [hideAutoCancelledOco, setHideAutoCancelledOco] = useState(true);
   const [reportSearch, setReportSearch] = useState("");
+  const [ruleAuditData, setRuleAuditData] = useState<{
+    summary: { total_rules: number; passed: number; failed: number };
+    rules: Array<{
+      rule_id: string;
+      code: string;
+      category: string;
+      title: string;
+      description: string;
+      status: "PASS" | "FAIL";
+      violation_count: number;
+      last_violation?: string | null;
+      last_violation_ist?: string | null;
+    }>;
+    violations: Array<{
+      id: string;
+      timestamp_ist: string;
+      rule_id: string;
+      severity: string;
+      symbol: string;
+      message: string;
+    }>;
+  } | null>(null);
+  const [loadingAudit, setLoadingAudit] = useState(false);
   const [collapsedStocks, setCollapsedStocks] = useState<Record<string, boolean>>({});
   const [exitingSymbols, setExitingSymbols] = useState<Record<string, boolean>>({});
   const [cancellingOrders, setCancellingOrders] = useState<Record<string, boolean>>({});
@@ -360,6 +388,31 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
     const timer = setInterval(sync, 15000);
     return () => clearInterval(timer);
   }, []);
+
+  const fetchRuleAudit = React.useCallback(async () => {
+    setLoadingAudit(true);
+    try {
+      const res = await fetch(`${getApiBaseUrl()}/api/v1/watchdog/violations?limit=150`);
+      if (res.ok) {
+        const data = await res.json();
+        setRuleAuditData({
+          summary: data.summary || { total_rules: 26, passed: 26, failed: 0 },
+          rules: data.rules || [],
+          violations: data.violations || [],
+        });
+      }
+    } catch {
+      // ignore transient network errors
+    } finally {
+      setLoadingAudit(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchRuleAudit();
+    const timer = setInterval(fetchRuleAudit, 15000);
+    return () => clearInterval(timer);
+  }, [fetchRuleAudit, activeTab]);
 
   useEffect(() => {
     if (!openConfPopoverId) return;
@@ -470,9 +523,13 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
   }, [orders]);
 
   const filteredExecutedOrders = useMemo(() => {
-    if (!executedSearch.trim()) return executedOrders;
+    let base = executedOrders;
+    if (hideAutoCancelledOco) {
+      base = base.filter((o) => !(o.status === "CANCELLED" && o.is_exit));
+    }
+    if (!executedSearch.trim()) return base;
     const q = executedSearch.toLowerCase().trim();
-    return executedOrders.filter(
+    return base.filter(
       (o) =>
         o.tradingsymbol.toLowerCase().includes(q) ||
         o.side.toLowerCase().includes(q) ||
@@ -481,7 +538,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
         (o.exit_reason && o.exit_reason.toLowerCase().includes(q)) ||
         (o.rejection_reason && o.rejection_reason.toLowerCase().includes(q))
     );
-  }, [executedOrders, executedSearch]);
+  }, [executedOrders, executedSearch, hideAutoCancelledOco]);
 
   const groupedExecutedTrades = useMemo(
     () => groupExecutedOrdersByStock(filteredExecutedOrders),
@@ -696,14 +753,48 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
             }`}
           >
             <PieChart className="h-3.5 w-3.5 text-emerald-400" />
-            <span>P&L Report ({reportItems.length})</span>
+            <span>P&amp;L Report ({reportItems.length})</span>
+          </button>
+
+          {/* Tab 4: Rule Audit (26 Master Rules) */}
+          <button
+            type="button"
+            onClick={() => setActiveTab("RULE_AUDIT")}
+            className={`px-3 py-1.5 rounded-lg text-xs font-mono font-medium flex items-center space-x-1.5 transition ${
+              activeTab === "RULE_AUDIT"
+                ? "bg-cockpit-surface text-white border border-cockpit-borderBright shadow-sm"
+                : "text-cockpit-muted hover:text-white"
+            }`}
+          >
+            <ShieldCheck
+              className={`h-3.5 w-3.5 ${
+                (ruleAuditData?.summary?.failed ?? 0) > 0 ? "text-rose-400" : "text-cyan-400"
+              }`}
+            />
+            <span>
+              Rule Audit ({ruleAuditData?.summary?.passed ?? 26}/{ruleAuditData?.summary?.total_rules ?? 26})
+            </span>
           </button>
         </div>
 
         {/* Search, XLSX Reports & Full-Screen Expand Controls */}
         <div className="flex items-center space-x-2">
           {activeTab === "EXECUTED" && (
-            <div className="relative">
+            <>
+              <button
+                type="button"
+                onClick={() => setHideAutoCancelledOco((v) => !v)}
+                aria-pressed={hideAutoCancelledOco}
+                title="Hide routine auto-cancelled OCO stop-loss/target exit legs"
+                className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold border transition ${
+                  hideAutoCancelledOco
+                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                    : "bg-cockpit-surface text-cockpit-muted border-cockpit-border hover:text-white"
+                }`}
+              >
+                {hideAutoCancelledOco ? "Hide Auto-Cancelled OCO: ON" : "Hide Auto-Cancelled OCO: OFF"}
+              </button>
+              <div className="relative">
               <Search className="h-3 w-3 absolute left-2 top-2 text-cockpit-muted" />
               <input
                 type="text"
@@ -722,6 +813,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                 </button>
               )}
             </div>
+            </>
           )}
 
           {activeTab === "REPORT" && (
@@ -1187,6 +1279,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                 <tr>
                   <th className="py-2 px-2">Product</th>
                   <th className="py-2 px-2">Instruments</th>
+                  <th className="py-2 px-1.5 text-center">Side</th>
                   <th className="py-2 px-2">Time</th>
                   <th className="py-2 px-1.5 text-right">Qty</th>
                   <th className="py-2 px-1.5 text-right">LTP</th>
@@ -1203,7 +1296,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
               <tbody className="divide-y divide-cockpit-border/40 align-top">
                 {filteredReportItems.length === 0 ? (
                   <tr>
-                    <td colSpan={13} className="py-12 px-4 text-center text-cockpit-muted text-xs font-mono">
+                    <td colSpan={14} className="py-12 px-4 text-center text-cockpit-muted text-xs font-mono">
                       {reportSearch
                         ? "No positions matching query."
                         : "No live or closed positions recorded today."}
@@ -1303,6 +1396,17 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                               )}
                             </div>
                           </td>
+                          <td className="py-1.5 px-1.5 text-center whitespace-nowrap">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                item.side === "SELL" || item.qty < 0
+                                  ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                                  : "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                              }`}
+                            >
+                              {item.side === "SELL" || item.qty < 0 ? "SELL" : "BUY"}
+                            </span>
+                          </td>
                           <td className="py-1.5 px-2 font-mono tabular-nums text-slate-400 whitespace-nowrap">
                             {item.timeIst}
                           </td>
@@ -1317,7 +1421,11 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                                 : "text-cockpit-muted"
                             }`}
                           >
-                            {!item.isOpen && item.qty > 0 ? `+${item.qty}` : item.qty}
+                            {(() => {
+                              const dispQty =
+                                (item.side === "SELL" && item.qty > 0) ? -item.qty : item.qty;
+                              return !item.isOpen && dispQty > 0 ? `+${dispQty}` : dispQty;
+                            })()}
                           </td>
                           {/* LTP (subtle slate style) */}
                           <td className="py-1.5 px-1.5 text-right text-slate-300 font-mono tabular-nums">
@@ -1424,7 +1532,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
 
                         {/* 2. Thick Horizontal Separator Bar Between Running & Completed Trades */}
                         <tr aria-hidden="true">
-                          <td colSpan={13} className="p-0 border-t-4 border-slate-700/90 bg-slate-950/90">
+                          <td colSpan={14} className="p-0 border-t-4 border-slate-700/90 bg-slate-950/90">
                             <div className="px-3 py-1 flex items-center justify-between text-[10px] uppercase tracking-wider font-semibold text-slate-400">
                               <span>Completed Trades ({closedReportItems.length})</span>
                             </div>
@@ -1442,7 +1550,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
               {/* Clean Single-Line Sticky Footer Aligned Under the PL Column */}
               <tfoot className="sticky bottom-0 z-20 bg-slate-950/95 backdrop-blur border-t border-slate-700 shadow-[0_-4px_14px_rgba(0,0,0,0.5)]">
                 <tr className="whitespace-nowrap">
-                  <td colSpan={10} className="py-2 px-2">
+                  <td colSpan={11} className="py-2 px-2">
                     <div className="inline-flex items-center gap-x-2 px-2 py-0.5 rounded bg-cockpit-card border border-cockpit-border text-[10px] font-mono font-medium text-cockpit-muted">
                       <span>
                         Realized:{" "}
@@ -1493,6 +1601,118 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                 </tr>
               </tfoot>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: RULE AUDIT (26 Master Rules Status + Chronological Violation Log) */}
+      {activeTab === "RULE_AUDIT" && (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="px-3 py-2 border-b border-cockpit-border bg-slate-950/80 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            <div className="flex items-center space-x-2">
+              <ShieldCheck
+                className={`h-4 w-4 ${
+                  (ruleAuditData?.summary?.failed ?? 0) > 0 ? "text-rose-400" : "text-emerald-400"
+                }`}
+              />
+              <span className="font-bold text-white">26-Rule Master Freeze Audit</span>
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                  (ruleAuditData?.summary?.failed ?? 0) > 0
+                    ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                    : "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                }`}
+              >
+                {ruleAuditData?.summary?.passed ?? 26}/{ruleAuditData?.summary?.total_rules ?? 26} PASSING
+              </span>
+              {(ruleAuditData?.summary?.failed ?? 0) > 0 && (
+                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                  {ruleAuditData?.summary?.failed} FAILED
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={fetchRuleAudit}
+              disabled={loadingAudit}
+              className="px-2.5 py-1 rounded bg-cockpit-surface hover:bg-cockpit-hover border border-cockpit-border text-[11px] text-cockpit-muted hover:text-white flex items-center space-x-1 transition"
+            >
+              <RefreshCw className={`h-3 w-3 ${loadingAudit ? "animate-spin" : ""}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-auto p-2 space-y-4">
+            <table className="w-full text-left text-xs font-mono">
+              <thead className="sticky top-0 z-10 bg-slate-950/95 backdrop-blur border-b border-cockpit-border text-[10px] text-cockpit-muted uppercase">
+                <tr>
+                  <th className="py-2 px-2">Code</th>
+                  <th className="py-2 px-2">Category</th>
+                  <th className="py-2 px-2">Rule</th>
+                  <th className="py-2 px-2 text-center">Status</th>
+                  <th className="py-2 px-2">Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-cockpit-border/40">
+                {(ruleAuditData?.rules ?? []).map((r) => (
+                  <tr key={r.rule_id} className="hover:bg-cockpit-surface/50">
+                    <td className="py-1.5 px-2 font-bold text-cyan-300 whitespace-nowrap">{r.code}</td>
+                    <td className="py-1.5 px-2 text-slate-400 whitespace-nowrap">{r.category}</td>
+                    <td className="py-1.5 px-2 text-white font-semibold">{r.title}</td>
+                    <td className="py-1.5 px-2 text-center whitespace-nowrap">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                          r.status === "PASS"
+                            ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                            : "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                        }`}
+                      >
+                        {r.status}
+                      </span>
+                    </td>
+                    <td className="py-1.5 px-2 text-[11px] font-sans text-slate-300">
+                      {r.last_violation ? (
+                        <span className="text-rose-300">{r.last_violation}</span>
+                      ) : (
+                        r.description
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            {(ruleAuditData?.violations?.length ?? 0) > 0 && (
+              <div className="border border-rose-500/30 rounded-lg bg-rose-950/20 p-3 space-y-2">
+                <div className="flex items-center space-x-2 text-xs font-mono font-bold text-rose-300">
+                  <AlertTriangle className="h-4 w-4" />
+                  <span>Chronological Rule-Break Log ({ruleAuditData?.violations.length})</span>
+                </div>
+                <div className="space-y-1.5 text-[11px] font-mono">
+                  {ruleAuditData!.violations.map((v) => (
+                    <div
+                      key={v.id}
+                      className="p-2 rounded bg-slate-950/70 border border-rose-500/20 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div className="flex items-center space-x-2">
+                        <span className="text-slate-400">
+                          {new Date(v.timestamp_ist).toLocaleTimeString("en-IN", {
+                            timeZone: "Asia/Kolkata",
+                            hour12: false,
+                          })}{" "}
+                          IST
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-bold">
+                          {v.rule_id}
+                        </span>
+                        <span className="font-bold text-white">{v.symbol}</span>
+                      </div>
+                      <span className="text-slate-200 font-sans">{v.message}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

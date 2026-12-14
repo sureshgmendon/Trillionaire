@@ -396,3 +396,114 @@ def test_check_bible_rules_script_passes_on_repo_and_fails_on_conflict(tmp_path)
     )
     conflicts = check_bible_rules.audit_bible_rules(tmp_path)
     assert len(conflicts) >= 5
+
+
+@pytest.mark.asyncio
+async def test_watchdog_26_rules_gemini_model_and_xlsx_rule_audit():
+    """
+    Verifies:
+    1. BibleWatchdog exposes all 26 Master Rules checklist and detects M06, M07, M09, M10 violations.
+    2. GET /api/v1/watchdog/violations returns summary + 26 rules + violations.
+    3. Gemini client uses gemini-2.5-flash (not gemini-3.8-flash).
+    4. build_pl_report_workbook outputs PL Report (with Side column), Executed Orders, and Rule Audit sheets.
+    """
+    import inspect
+    from sentinel.news_triage.gemini_client import call_gemini_async
+    from shared.schemas import Position
+    from trading_engine.core.xlsx_reports import build_pl_report_workbook
+
+    sig = inspect.signature(call_gemini_async)
+    assert "gemini-2.5-flash" in sig.parameters["model_candidates"].default
+    assert "gemini-3.8-flash" not in sig.parameters["model_candidates"].default
+
+    bus = EventBus()
+    wd = BibleWatchdog(event_bus=bus)
+    assert len(wd.get_rule_checklist()) == 26
+
+    # Trigger M06 (losing SL tightened) & M09 (duplicate IT sector: INFY + TCS) & M10 (Sentinel error/late)
+    t0 = _ist(10, 15)
+    await wd.audit_position(
+        Position(
+            tradingsymbol="INFY",
+            side=Side.BUY,
+            quantity=10,
+            average_entry_price=2000.0,
+            ltp=1990.0,
+            unrealized_pnl=-100.0,
+            initial_sl_price=1980.0,
+            stop_loss=1988.0,  # tightened while losing!
+            target_price=2040.0,
+            strategy_name="TREND_MOMENTUM",
+            confidence=0.65,
+            entry_time=t0,
+        )
+    )
+    await wd.audit_position(
+        Position(
+            tradingsymbol="TCS",
+            side=Side.BUY,
+            quantity=5,
+            average_entry_price=3800.0,
+            ltp=3810.0,
+            unrealized_pnl=50.0,
+            initial_sl_price=3770.0,
+            stop_loss=3770.0,
+            target_price=3860.0,
+            strategy_name="TREND_MOMENTUM",
+            confidence=0.70,
+            entry_time=t0,
+        )
+    )
+    await wd.audit_sentinel_run(ran_at_ist=t0, error="404 model not found", used_cache=False)
+
+    checklist = wd.get_rule_checklist()
+    by_id = {r["rule_id"]: r for r in checklist}
+    assert by_id["M06_NO_LOSING_SL_TIGHTEN"]["status"] == "FAIL"
+    assert by_id["M09_MAX_ONE_PER_SECTOR"]["status"] == "FAIL"
+    assert by_id["M10_PREMARKET_SENTINEL"]["status"] == "FAIL"
+
+    class _StubEngine:
+        bible_watchdog = wd
+        whatsapp_notifier = wd.whatsapp
+
+    test_app = FastAPI()
+    test_app.include_router(watchdog_router, prefix="/api/v1")
+    test_app.dependency_overrides[get_engine] = lambda: _StubEngine()
+    client = TestClient(test_app)
+    resp = client.get("/api/v1/watchdog/violations")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["summary"]["total_rules"] == 26
+    assert data["summary"]["failed"] >= 3
+    assert len(data["rules"]) == 26
+
+    wb = build_pl_report_workbook(
+        pl_rows=[
+            {
+                "product": "MIS",
+                "instrument": "COFORGE",
+                "side": "SELL",
+                "qty": -10,
+                "avg_price": 2000.0,
+                "target_price": 1960.0,
+                "ltp": 1980.0,
+                "sl_price": 2020.0,
+                "pnl": 200.0,
+                "chg_pct": 1.0,
+                "strategy_name": "TREND_MOMENTUM",
+                "status": "OPEN",
+                "date": "2026-12-14",
+                "time_ist": "10:15:00",
+            }
+        ],
+        executed_orders=[],
+        realized_total=0.0,
+        unrealized_total=200.0,
+        net_total=200.0,
+        rule_checklist=checklist,
+        rule_violations=wd.list_violations(),
+    )
+    assert wb.sheetnames == ["PL Report", "Executed Orders", "Rule Audit"]
+    pl_headers = [c.value for c in wb["PL Report"][1]]
+    assert pl_headers[:4] == ["Product", "Instruments", "Side", "Qty"]
+    assert wb["Rule Audit"].max_row > 26

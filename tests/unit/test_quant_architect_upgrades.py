@@ -259,17 +259,17 @@ async def test_partial_booking_50_pct_at_1r_on_short_and_long(monkeypatch):
     pos = om.open_positions["TCS"]
     assert pos.quantity == 10
 
-    # Price drops +1R to 3779 -> books 5 shares, 5 remain @ breakeven SL
+    # Price drops > +1R net after slippage & MIS charges to 3774 -> books 5 shares, 5 remain @ post-tax breakeven SL
     await bus.publish(
         TickEvent(
             tick=Tick(
                 instrument_token=2,
                 tradingsymbol="TCS",
                 timestamp_ist=datetime(2026, 5, 14, 10, 12, tzinfo=IST_TZ),
-                ltp=3779.0,
+                ltp=3774.0,
                 volume=22000,
-                bid=3778.9,
-                ask=3779.1,
+                bid=3773.9,
+                ask=3774.1,
             )
         )
     )
@@ -277,7 +277,7 @@ async def test_partial_booking_50_pct_at_1r_on_short_and_long(monkeypatch):
     pos = om.open_positions["TCS"]
     assert pos.partial_booked is True
     assert pos.quantity == 5
-    assert pos.stop_loss == pos.average_entry_price
+    assert pos.stop_loss < pos.average_entry_price
     assert len(om.closed_trades) == 1
     assert om.closed_trades[0].filled_qty == 5
     assert om.closed_trades[0].is_partial is True
@@ -486,7 +486,7 @@ async def test_gemini_3_8_flash_model_endpoints(monkeypatch):
         await classifier._classify_via_gemini([NewsItem(headline="RELIANCE Q4 results beat", summary="Strong GRM", source="NSE", published_at="08:00")])
 
     assert len(called_urls) == 1
-    assert "gemini-3.8-flash" in called_urls[0]
+    assert "gemini-2.5-flash" in called_urls[0]
     assert "gemini-1.5-flash" not in called_urls[0]
 
 

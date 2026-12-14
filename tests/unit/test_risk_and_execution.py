@@ -12,6 +12,7 @@ from datetime import date, datetime, time
 import pytest
 import uuid
 
+from config.settings import settings
 from shared.constants import IST_TZ
 from shared.enums import (
     ClusterRegime,
@@ -20,6 +21,7 @@ from shared.enums import (
     SentinelStatus,
     Side,
     Timeframe,
+    TradingMode,
 )
 from shared.exceptions import RateLimitExceededException
 from shared.schemas import (
@@ -480,18 +482,18 @@ async def test_1r_breakeven_trailing_stop_and_execution(test_bus: EventBus):
     await om.on_tick(TickEvent(tick=tick_half_r))
     assert pos.stop_loss == initial_sl
 
-    # Tick 2: Price reaches 2021 (>= 2000 + 20 = 2020 -> +1R). Stop loss moves to BREAKEVEN (2000.0)!
+    # Tick 2: Price reaches 2024 (>= 2000 + 20 + MIS charges -> +1R net). Stop loss moves to post-tax BREAKEVEN!
     tick_1r = Tick(
         instrument_token=738561,
         tradingsymbol="RELIANCE",
         timestamp_ist=datetime(2026, 3, 10, 10, 10, tzinfo=IST_TZ),
-        ltp=2021.0,
+        ltp=2024.0,
         volume=12000,
-        bid=2020.9,
-        ask=2021.1,
+        bid=2023.9,
+        ask=2024.1,
     )
     await om.on_tick(TickEvent(tick=tick_1r))
-    assert pos.stop_loss == pos.average_entry_price
+    assert pos.stop_loss > pos.average_entry_price
 
     # Tick 3: Price drops back to 1999.0 (below breakeven SL) -> Triggers exit!
     tick_sl = Tick(
@@ -620,3 +622,119 @@ async def test_live_strategy_runner_sentinel_lockout(test_bus: EventBus, mock_pr
 
     signal = await runner.on_candle_close(CandleCloseEvent(candle=stock_candle))
     assert signal is None  # Blocked by Sentinel gate!
+
+
+@pytest.mark.asyncio
+async def test_no_losing_sl_tighten_profit_lock_1r_gate_and_sector_guard(monkeypatch):
+    """
+    Verifies:
+    1. Losing/flat positions (unrealized_pnl <= 0) NEVER have their SL tightened in evaluate_profit_trade_manager.
+    2. Individual PROFIT_LOCK exits below +1R net after MIS charges are blocked.
+    3. At +1R net, STD trade (<80%) books 50% (PARTIAL_BOOK_1R) and sets remaining SL to post-tax breakeven.
+    4. Max 1 Open Position Per Sector blocks second correlated IT entry (COFORGE + LTM).
+    """
+    monkeypatch.setattr(settings, "enable_profit_trade_manager", True)
+    monkeypatch.setattr(settings, "enable_partial_booking", True)
+
+    bus = EventBus()
+    pos_updates: list[str] = []
+    bus.subscribe(
+        __import__("trading_engine.core.event_bus", fromlist=["PositionUpdatedEvent"]).PositionUpdatedEvent,
+        lambda evt: pos_updates.append(evt.symbol),
+    )
+
+    gk = PortfolioRiskGatekeeper(event_bus=bus, allocated_capital=500000.0, trading_mode=TradingMode.PAPER)
+    broker = PaperBroker(event_bus=bus, slippage_rate=0.0)
+    om = OrderManager(event_bus=bus, broker=broker, risk_gatekeeper=gk, enable_oco_brackets=True)
+
+    t0 = datetime(2026, 12, 14, 10, 0, tzinfo=IST_TZ)
+    broker.set_latest_tick(Tick(instrument_token=11, tradingsymbol="AUBANK", timestamp_ist=t0, ltp=1000.0, volume=1000, bid=999.9, ask=1000.1))
+    sig_au = Signal(
+        signal_id="sig-au",
+        tradingsymbol="AUBANK",
+        parent_index="NIFTY BANK",
+        side=Side.BUY,
+        entry_price=1000.0,
+        stop_loss=990.0,
+        target_price=1020.0,
+        confidence=0.65,
+        strategy_name="TREND_MOMENTUM",
+        generated_at_ist=t0,
+    )
+    await om.submit_signal_order(sig_au, quantity=10)
+    au_pos = om.open_positions["AUBANK"]
+    au_pos.unrealized_pnl = -40.0  # In the red
+
+    # Even if a candle prints at 1012, unrealized_pnl <= 0 must keep SL untouched at 990.0
+    res_loss = await om.evaluate_profit_trade_manager(
+        Candle(
+            tradingsymbol="AUBANK",
+            timeframe=Timeframe.M5,
+            timestamp_ist=t0,
+            open=998.0,
+            high=1012.0,
+            low=995.0,
+            close=1012.0,
+            volume=5000,
+            vwap=1002.0,
+            ema_200=990.0,
+            atr_14=6.0,
+            rvol=1.6,
+        )
+    )
+    assert res_loss is None
+    assert au_pos.stop_loss == 990.0
+
+    # Tiny move (1001.5, < +1R): individual PROFIT_LOCK exit must be blocked
+    await bus.publish(TickEvent(tick=Tick(instrument_token=11, tradingsymbol="AUBANK", timestamp_ist=t0, ltp=1001.5, volume=1500, bid=1001.4, ask=1001.6)))
+    blocked = await om.exit_position("AUBANK", reason="PROFIT_LOCK")
+    assert blocked is None
+    assert "AUBANK" in om.open_positions
+
+    # Move past +1R net (e.g. 1013.0 -> +130 gross vs ~100 1R + charges): books 50% and moves SL > entry (post-tax breakeven)
+    await bus.publish(TickEvent(tick=Tick(instrument_token=11, tradingsymbol="AUBANK", timestamp_ist=t0, ltp=1013.0, volume=2500, bid=1012.9, ask=1013.1)))
+    assert au_pos.partial_booked is True
+    assert au_pos.quantity == 5
+    assert au_pos.stop_loss > au_pos.average_entry_price
+    assert "AUBANK" in pos_updates
+
+    # Same-sector concurrency guard: open COFORGE (NIFTY IT), reject LTM (NIFTY IT)
+    coforge_sig = Signal(
+        signal_id="sig-coforge",
+        tradingsymbol="COFORGE",
+        parent_index="NIFTY IT",
+        side=Side.BUY,
+        entry_price=2000.0,
+        stop_loss=1985.0,
+        target_price=2030.0,
+        confidence=0.75,
+        strategy_name="TREND_MOMENTUM",
+        generated_at_ist=t0,
+    )
+    assert gk.calculate_position_size(coforge_sig) > 0
+    gk.register_position(
+        Position(
+            tradingsymbol="COFORGE",
+            side=Side.BUY,
+            quantity=10,
+            average_entry_price=2000.0,
+            ltp=2000.0,
+            stop_loss=1985.0,
+            target_price=2030.0,
+            strategy_name="TREND_MOMENTUM",
+            entry_time=t0,
+        )
+    )
+    ltm_sig = Signal(
+        signal_id="sig-ltm",
+        tradingsymbol="LTM",
+        parent_index="NIFTY IT",
+        side=Side.BUY,
+        entry_price=5500.0,
+        stop_loss=5470.0,
+        target_price=5560.0,
+        confidence=0.80,
+        strategy_name="TREND_MOMENTUM",
+        generated_at_ist=t0,
+    )
+    assert gk.calculate_position_size(ltm_sig) == 0

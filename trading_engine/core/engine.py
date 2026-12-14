@@ -239,9 +239,23 @@ class TrillionaireEngine:
         self.data_feeder = DataFeederType.ZERODHA_KITE
 
         # ---------------------------------------------------------------------
-        # Step 3: ALWAYS RUNS - Sentinel Triage, Profiles, & Indicator Warmup
+        # Step 3: ALWAYS RUNS - Sentinel Triage (Pre-09:15 IST; cached mid-day), Profiles, & Indicator Warmup
         # ---------------------------------------------------------------------
-        sentinel_tags = self.sentinel.run_pre_market_triage(current_date_ist=self.current_trade_date)
+        now_ist = datetime.now(IST_TZ)
+        cached_loaded = bool(self.sentinel.load_latest_manifest())
+        if now_ist.hour > 9 or (now_ist.hour == 9 and now_ist.minute >= 15):
+            if cached_loaded and self.sentinel._cached_tags:
+                sentinel_tags = self.sentinel._cached_tags
+                logger.info(
+                    f"[PREMARKET SENTINEL] Mid-day boot after 09:15 IST — reusing {len(sentinel_tags)} cached pre-market Sentinel tags."
+                )
+            else:
+                logger.warning(
+                    "[PREMARKET SENTINEL] Mid-day boot after 09:15 IST with no cached tags; running rule-based fallback triage."
+                )
+                sentinel_tags = self.sentinel.run_pre_market_triage(current_date_ist=self.current_trade_date)
+        else:
+            sentinel_tags = self.sentinel.run_pre_market_triage(current_date_ist=self.current_trade_date)
         self.strategy_runner.load_profiles_from_disk()
         warmed = self.warmup_indicators(trade_date=self.current_trade_date)
 

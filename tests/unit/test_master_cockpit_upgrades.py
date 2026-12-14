@@ -561,7 +561,7 @@ async def test_closed_trade_preserves_initial_sl_after_breakeven():
     assert pos.initial_sl_price == 2480.0
     assert pos.stop_loss == 2480.0
 
-    # Advance tick +1R (LTP >= 2520.0) -> triggers breakeven trail moving active pos.stop_loss to entry
+    # Advance tick +1R net (LTP >= 2528.0) -> triggers breakeven trail moving active pos.stop_loss >= entry
     t1 = datetime(2026, 4, 15, 9, 50, 0, tzinfo=IST_TZ)
     await bus.publish(
         TickEvent(
@@ -569,14 +569,14 @@ async def test_closed_trade_preserves_initial_sl_after_breakeven():
                 instrument_token=738561,
                 tradingsymbol="RELIANCE",
                 timestamp_ist=t1,
-                ltp=2525.0,
+                ltp=2528.0,
                 volume=15000,
-                bid=2524.8,
-                ask=2525.2,
+                bid=2527.8,
+                ask=2528.2,
             )
         )
     )
-    assert pos.stop_loss == pytest.approx(pos.average_entry_price)
+    assert pos.stop_loss >= pos.average_entry_price
     assert pos.initial_sl_price == 2480.0
 
     # Exit at Target -> ClosedTrade.sl_price must still preserve 2480.0 (not 2500.5)
@@ -793,8 +793,8 @@ async def test_profit_lock_5k_and_6k_strong_day_bonus_ladder():
 
     sig_bonus = Signal(
         signal_id="sig-bonus-half",
-        tradingsymbol="INFY",
-        parent_index="NIFTY IT",
+        tradingsymbol="RELIANCE",
+        parent_index="NIFTY ENERGY",
         side=Side.BUY,
         entry_price=1500.0,
         stop_loss=1495.0,  # risk/share = Rs.5; TP = +9 (1.8R) -> 0.5x notional cap = 125k -> <= 83 shares
