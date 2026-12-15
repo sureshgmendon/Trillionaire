@@ -80,10 +80,20 @@ def compute_adr_scaled_sl_tp(
     tp_ratio = 0.34 + 0.08 * ltp_norm
     tp_dist = round(max(11.0, adr * tp_ratio), 2)
 
-    # Strictly enforce TP >= 1.8 * SL
-    min_tp_dist = round(sl_dist * 1.8, 2)
-    if tp_dist < min_tp_dist:
-        tp_dist = min_tp_dist
+    # Hard 20-point max profit target cap on high-ADR movers (> Rs.50 daily swing)
+    if adr > 50.0 and tp_dist > 20.0:
+        tp_dist = 20.0
+        max_sl_for_rr = round(tp_dist / 1.8, 2)
+        if sl_dist > max_sl_for_rr:
+            sl_dist = max(6.0, round(round(max_sl_for_rr / 0.05) * 0.05, 2))
+    else:
+        # Strictly enforce TP >= 1.8 * SL
+        min_tp_dist = round(sl_dist * 1.8, 2)
+        if tp_dist < min_tp_dist:
+            tp_dist = min_tp_dist
+
+    tp_dist = round(round(tp_dist / 0.05) * 0.05, 2)
+    sl_dist = round(round(sl_dist / 0.05) * 0.05, 2)
 
     if side == Side.BUY:
         sl = max(0.05, round(px - sl_dist, 2))

@@ -70,6 +70,8 @@ interface ReportRow {
   exitReason?: string;
   confidence?: number | null;
   confidenceBreakdown?: ConfidenceBreakdown | null;
+  entryConfidence?: number | null;
+  entryConfidenceBreakdown?: ConfidenceBreakdown | null;
   timeIst: string;
   sortTimeMs: number;
 }
@@ -230,15 +232,35 @@ function getExitReasonBadgeClass(reason: string): string {
 const ConfidencePill: React.FC<{
   id: string;
   confidence?: number | null;
+  entryConfidence?: number | null;
+  isLivePosition?: boolean;
   breakdown?: ConfidenceBreakdown | null;
   openPopoverId: string | null;
   setOpenPopoverId: React.Dispatch<React.SetStateAction<string | null>>;
-}> = ({ id, confidence, breakdown, openPopoverId, setOpenPopoverId }) => {
-  if (confidence === undefined || confidence === null) return null;
-  const scorePct = Math.round(confidence <= 1 ? confidence * 100 : confidence);
-  const tier = scorePct >= 80 ? "HIGH" : "STD";
-  const isHigh = tier === "HIGH";
+}> = ({
+  id,
+  confidence,
+  entryConfidence,
+  isLivePosition = false,
+  breakdown,
+  openPopoverId,
+  setOpenPopoverId,
+}) => {
+  const liveRaw = confidence ?? entryConfidence;
+  if (liveRaw === undefined || liveRaw === null) return null;
+  const entryRaw = entryConfidence ?? liveRaw;
+  const livePct = Math.round(liveRaw <= 1 ? liveRaw * 100 : liveRaw);
+  const entryPct = Math.round(entryRaw <= 1 ? entryRaw * 100 : entryRaw);
+  const liveTier = livePct >= 80 ? "HIGH" : livePct >= 50 ? "STD" : "WEAK";
+  const isHigh = liveTier === "HIGH";
+  const isWeak = liveTier === "WEAK";
   const isOpen = openPopoverId === id;
+  const showDual = entryPct !== livePct;
+  const pillLabel = showDual
+    ? isLivePosition
+      ? `Entry ${entryPct}% → Live ${livePct}%`
+      : `Entry ${entryPct}% → ${livePct}%`
+    : `${livePct}% ${liveTier}`;
 
   return (
     <span
@@ -257,10 +279,12 @@ const ConfidencePill: React.FC<{
         className={`px-1.5 py-0.2 rounded text-[9px] font-bold tracking-tight border transition cursor-pointer touch-manipulation ${
           isHigh
             ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+            : isWeak
+            ? "bg-rose-500/20 text-amber-300 border-rose-500/40"
             : "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"
         } ${isOpen ? "ring-1 ring-white/40" : ""}`}
       >
-        {scorePct}% {tier}
+        {pillLabel}
       </button>
 
       {isOpen && (
@@ -270,16 +294,23 @@ const ConfidencePill: React.FC<{
           onClick={(e) => e.stopPropagation()}
           onPointerDown={(e) => e.stopPropagation()}
           onTouchStart={(e) => e.stopPropagation()}
-          className="absolute left-0 top-full mt-1.5 z-50 w-60 rounded-lg bg-slate-950 border border-slate-700 shadow-2xl p-2.5 text-[10px] font-mono text-slate-200 whitespace-normal"
+          className="absolute left-0 top-full mt-1.5 z-50 w-64 rounded-lg bg-slate-950 border border-slate-700 shadow-2xl p-2.5 text-[10px] font-mono text-slate-200 whitespace-normal"
         >
           <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5 mb-1.5">
-            <div className="flex items-center space-x-1.5 min-w-0">
-              <span className="font-bold text-white uppercase tracking-wider truncate">
-                Conviction
-              </span>
-              <span className={`font-bold ${isHigh ? "text-emerald-300" : "text-cyan-300"}`}>
-                {scorePct}% {tier}
-              </span>
+            <div className="flex flex-col min-w-0">
+              <div className="flex items-center space-x-2">
+                <span className="text-[9px] text-slate-400 uppercase">Entry Score:</span>
+                <span className="font-bold text-white">{entryPct}%</span>
+                <span className="text-slate-600">|</span>
+                <span className="text-[9px] text-slate-400 uppercase">Live Score:</span>
+                <span
+                  className={`font-bold ${
+                    isHigh ? "text-emerald-300" : isWeak ? "text-amber-300" : "text-cyan-300"
+                  }`}
+                >
+                  {livePct}% {liveTier}
+                </span>
+              </div>
             </div>
             <button
               type="button"
@@ -322,7 +353,7 @@ const ConfidencePill: React.FC<{
             </div>
           ) : (
             <div className="text-slate-400 text-[10px]">
-              Conviction score {scorePct}% ({isHigh ? "Full target runner enabled" : "Standard 1R partial + trailing"}).
+              Entry {entryPct}% → Live {livePct}% ({isHigh ? "Full target runner enabled" : isWeak ? "Weakened — standard protections active" : "Standard 1R partial + trailing"}).
             </div>
           )}
         </div>
@@ -597,6 +628,8 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
         targetPrice: pos.target_price,
         confidence: pos.confidence ?? matchedEntry?.confidence ?? null,
         confidenceBreakdown: pos.confidence_breakdown ?? matchedEntry?.confidence_breakdown ?? null,
+        entryConfidence: pos.entry_confidence ?? matchedEntry?.entry_confidence ?? matchedEntry?.confidence ?? pos.confidence ?? null,
+        entryConfidenceBreakdown: pos.entry_confidence_breakdown ?? matchedEntry?.entry_confidence_breakdown ?? null,
         timeIst: formatIstTime(timeIso),
         sortTimeMs: timeIso ? new Date(timeIso).getTime() : Date.now(),
       });
@@ -632,6 +665,8 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
         exitReason: displayReason,
         confidence: ct.confidence ?? matchedEntry?.confidence ?? null,
         confidenceBreakdown: ct.confidence_breakdown ?? matchedEntry?.confidence_breakdown ?? null,
+        entryConfidence: ct.entry_confidence ?? matchedEntry?.entry_confidence ?? matchedEntry?.confidence ?? ct.confidence ?? null,
+        entryConfidenceBreakdown: ct.entry_confidence_breakdown ?? matchedEntry?.entry_confidence_breakdown ?? null,
         timeIst: formatIstTime(timeIso),
         sortTimeMs: new Date(ct.exit_time).getTime(),
       });
@@ -941,6 +976,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                           <ConfidencePill
                             id={`open-${ord.order_id}`}
                             confidence={ord.confidence}
+                            entryConfidence={ord.entry_confidence}
                             breakdown={ord.confidence_breakdown}
                             openPopoverId={openConfPopoverId}
                             setOpenPopoverId={setOpenConfPopoverId}
@@ -1213,6 +1249,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                                   <ConfidencePill
                                     id={`exec-${ord.order_id}`}
                                     confidence={ord.confidence}
+                                    entryConfidence={ord.entry_confidence}
                                     breakdown={ord.confidence_breakdown}
                                     openPopoverId={openConfPopoverId}
                                     setOpenPopoverId={setOpenConfPopoverId}
@@ -1376,6 +1413,8 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                               <ConfidencePill
                                 id={`rep-${item.key}`}
                                 confidence={item.confidence}
+                                entryConfidence={item.entryConfidence}
+                                isLivePosition={item.isOpen}
                                 breakdown={item.confidenceBreakdown}
                                 openPopoverId={openConfPopoverId}
                                 setOpenPopoverId={setOpenConfPopoverId}

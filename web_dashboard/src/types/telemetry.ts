@@ -135,6 +135,8 @@ export interface Order {
   strategy_name?: string | null;
   confidence?: number | null;
   confidence_breakdown?: ConfidenceBreakdown | null;
+  entry_confidence?: number | null;
+  entry_confidence_breakdown?: ConfidenceBreakdown | null;
   parent_order_id?: string;
   trade_group_id?: string;
   client_order_tag?: string;
@@ -166,6 +168,8 @@ export interface Position {
   tp_order_id?: string;
   confidence?: number | null;
   confidence_breakdown?: ConfidenceBreakdown | null;
+  entry_confidence?: number | null;
+  entry_confidence_breakdown?: ConfidenceBreakdown | null;
 }
 
 export interface ClosedTrade {
@@ -184,6 +188,8 @@ export interface ClosedTrade {
   strategy_name?: string | null;
   confidence?: number | null;
   confidence_breakdown?: ConfidenceBreakdown | null;
+  entry_confidence?: number | null;
+  entry_confidence_breakdown?: ConfidenceBreakdown | null;
   is_partial?: boolean;
   entry_time: string;
   exit_time: string;

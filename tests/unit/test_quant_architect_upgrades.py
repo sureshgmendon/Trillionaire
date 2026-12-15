@@ -509,10 +509,10 @@ def test_wider_adr_scaled_sl_tp_breathing_space_and_min_floors():
     assert 17.0 <= tp_50 <= 21.0
     assert tp_50 >= round(1.8 * sl_50, 2)
 
-    # Upper boundary (max_trade_price Rs.7,000): exact 22% SL and 42% TP
+    # Upper boundary (max_trade_price Rs.1,00,000) with ADR > Rs.50: capped at 20.0-point target preserving 1.8x RR
     _, _, sl_high, tp_high = compute_adr_scaled_sl_tp(settings.max_trade_price, Side.SELL, adr_rupees=140.0)
-    assert sl_high == round(0.22 * 140.0, 2)
-    assert tp_high == round(0.42 * 140.0, 2)
+    assert tp_high == 20.0
+    assert sl_high <= 11.15
     assert tp_high >= round(1.8 * sl_high, 2)
 
 
@@ -578,21 +578,21 @@ async def test_positive_expectancy_gate_trade_cap_30m_cooldown_and_5k_profit_loc
     )
     assert gk.calculate_position_size(tiny_edge) == 0
 
-    # 2) Valid 1.8R signal sizes Rs.1,750 risk budget (0.35% of Rs.5,00,000) capped by Rs.1,50,000 notional
+    # 2) Valid 1.8R HIGH-confidence signal (0.90 >= 0.80) gets 1.5x risk & 1.5x notional cap (Rs.2,25,000)
     good_sig = Signal(
         signal_id="sig-good-rr",
         tradingsymbol="INFY",
         parent_index="NIFTY IT",
         side=Side.BUY,
         entry_price=1800.0,
-        stop_loss=1784.0,     # Rs.16 SL -> min(1750 // 16 = 109, 150000 // 1800 = 83) = 83 shares
-        target_price=1828.8,  # Rs.28.80 TP (1.8R) -> gross +Rs.2,390.40
+        stop_loss=1784.0,     # Rs.16 SL -> 1.5x * 1750 = 2625 -> 164 shares, capped by 225000 // 1800 = 125 shares
+        target_price=1828.8,  # Rs.28.80 TP (1.8R)
         confidence=0.90,
         strategy_name="TREND_MOMENTUM",
         generated_at_ist=t0,
     )
     qty = gk.calculate_position_size(good_sig)
-    assert qty == 83
+    assert qty == 125
 
     # 3) OrderManager: 30m post-trade cooldown (even on winners), flip-flop ban, and explicit max_daily_trades=6 cap
     gk.max_daily_trades = 6
@@ -689,3 +689,116 @@ async def test_positive_expectancy_gate_trade_cap_30m_cooldown_and_5k_profit_loc
     await gk.process_tick(Tick(instrument_token=738561, tradingsymbol="RELIANCE", timestamp_ist=datetime(2026, 12, 7, 12, 5, tzinfo=IST_TZ), ltp=2513.0, volume=6000, bid=2512.9, ask=2513.1))
     assert gk.profit_lock_floor_hit is True
     assert flatten_calls == ["PROFIT_LOCK_FLOOR_REACHED"]
+
+
+@pytest.mark.asyncio
+async def test_immutable_entry_confidence_m06_m09_1_5x_sizing_and_20pt_adr_cap(monkeypatch):
+    """
+    Verifies all 5 production upgrades:
+    1. Immutable entry_confidence stays locked while live confidence updates every 1 minute and carries onto ClosedTrade.
+    2. M06 guard blocks any SL tightening when unrealized_pnl <= 0 or across current LTP (ZYDUSLIFE flat/red case).
+    3. M09 strict 1-open-position-per-sector blocks simultaneous same-sector orders, freeing once closed.
+    4. 1.5x share & notional cap booster (Rs.2,25,000) at entry_confidence >= 0.80 (including Rs.4,000+ stocks),
+       skipping partial booking/profit-lock while live confidence >= 0.80, then engaging once live confidence < 0.80.
+    5. Hard 20.0-point target cap when stock 14-day ADR > Rs.50.00.
+    """
+    from trading_engine.risk.bible_watchdog import BibleWatchdog
+    from trading_engine.strategy.live_runner import compute_adr_scaled_sl_tp
+
+    monkeypatch.setattr(settings, "enable_partial_booking", True)
+    monkeypatch.setattr(settings, "high_confidence_threshold", 0.80)
+
+    # 5) Hard 20.0-pt target cap when ADR > Rs.50.00
+    _, tp_pg, sl_d_pg, tp_d_pg = compute_adr_scaled_sl_tp(5200.0, Side.BUY, adr_rupees=110.0)
+    assert tp_d_pg == 20.0
+    assert tp_pg == 5220.0
+    assert sl_d_pg <= 11.15 and tp_d_pg >= round(1.8 * sl_d_pg, 2)
+
+    bus = EventBus()
+    wd = BibleWatchdog(event_bus=bus)
+    gk = PortfolioRiskGatekeeper(event_bus=bus, tier_name="TIER_0_PAPER", allocated_capital=500000.0, trading_mode=TradingMode.PAPER)
+    broker = PaperBroker(event_bus=bus, slippage_rate=0.0)
+    om = OrderManager(event_bus=bus, broker=broker, risk_gatekeeper=gk, enable_oco_brackets=True)
+
+    t0 = datetime(2026, 12, 15, 9, 45, tzinfo=IST_TZ)
+
+    # 4a) 1.5x sizing & notional cap on Rs.4,500 stock at entry_confidence >= 0.80 vs < 0.80
+    sig_std = Signal(
+        signal_id="sig-std-4500",
+        tradingsymbol="TITAN",
+        parent_index="NIFTY 50",
+        side=Side.BUY,
+        entry_price=4500.0,
+        stop_loss=4489.0,  # Rs.11 SL
+        target_price=4520.0,
+        confidence=0.65,
+        strategy_name="TREND_MOMENTUM",
+        generated_at_ist=t0,
+        metadata={"confidence_breakdown": {"base": 50, "ema20_slope": 15, "total": 65, "tier": "STD"}},
+    )
+    sig_high = sig_std.model_copy(
+        update={
+            "signal_id": "sig-high-4500",
+            "confidence": 0.85,
+            "metadata": {"confidence_breakdown": {"base": 50, "ema20_slope": 15, "ema20_cpr": 10, "ema200_align": 10, "total": 85, "tier": "HIGH"}},
+        }
+    )
+    qty_std = gk.calculate_position_size(sig_std)
+    qty_high = gk.calculate_position_size(sig_high)
+    assert qty_std == 33  # 150,000 // 4500 = 33 shares
+    assert qty_high == 50  # 225,000 // 4500 = 50 shares (~1.5x boost!)
+
+    # 1) Submit HIGH confidence order & verify immutable entry_confidence vs dynamic live confidence
+    broker.set_latest_tick(Tick(instrument_token=897537, tradingsymbol="TITAN", timestamp_ist=t0, ltp=4500.0, volume=5000, bid=4499.9, ask=4500.1))
+    ord_t = await om.submit_signal_order(sig_high, quantity=10)
+    assert ord_t is not None and ord_t.entry_confidence == 0.85
+    pos_t = om.open_positions["TITAN"]
+    assert pos_t.entry_confidence == 0.85 and pos_t.confidence == 0.85
+
+    # 2) M06 Guard: while MTM == 0.00 (or < 0), attempting to tighten SL must be blocked & Watchdog clean
+    pos_t.unrealized_pnl = 0.0
+    assert om._can_tighten_stop_loss(pos_t, 4495.0, current_ltp=4500.0) is False
+    await om.modify_order(pos_t.sl_order_id, trigger_price=4495.0, enforce_m06=True)
+    assert pos_t.stop_loss == 4489.0  # Untouched!
+    assert sum(1 for v in wd.violations if v["rule_id"] == "M06_NO_LOSING_SL_TIGHTEN") == 0
+
+    # 3) M09 Guard: while TITAN (NIFTY 50) is open, SBILIFE (NIFTY 50) must be blocked; after TITAN closes, SBILIFE allowed
+    sig_sbi = Signal(
+        signal_id="sig-sbi",
+        tradingsymbol="SBILIFE",
+        parent_index="NIFTY 50",
+        side=Side.BUY,
+        entry_price=1600.0,
+        stop_loss=1590.0,
+        target_price=1620.0,
+        confidence=0.75,
+        strategy_name="TREND_MOMENTUM",
+        generated_at_ist=t0,
+    )
+    assert gk.calculate_position_size(sig_sbi) == 0
+    assert await om.submit_signal_order(sig_sbi, quantity=10) is None
+
+    # 4b) Move TITAN past +1R net while live confidence == 0.85 -> skips partial booking & profit lock
+    await bus.publish(TickEvent(tick=Tick(instrument_token=897537, tradingsymbol="TITAN", timestamp_ist=t0, ltp=4516.0, volume=7000, bid=4515.9, ask=4516.1)))
+    assert pos_t.partial_booked is False
+    assert pos_t.quantity == 10
+    assert await om.exit_position("TITAN", reason="PROFIT_LOCK") is None
+
+    # 4c) Live 1-min confidence drops to 0.60 (< 0.80) while entry_confidence stays locked at 0.85!
+    await om.update_position_confidence("TITAN", 0.60, {"base": 50, "ema20_slope": 10, "total": 60, "tier": "STD"}, timestamp_ist=t0)
+    assert pos_t.entry_confidence == 0.85
+    assert pos_t.confidence == 0.60
+
+    # Next tick at +1R net now triggers 50% partial booking (10 -> 5 shares) & post-tax breakeven!
+    await bus.publish(TickEvent(tick=Tick(instrument_token=897537, tradingsymbol="TITAN", timestamp_ist=t0, ltp=4516.0, volume=8000, bid=4515.9, ask=4516.1)))
+    assert pos_t.partial_booked is True
+    assert pos_t.quantity == 5
+    assert pos_t.stop_loss > pos_t.average_entry_price
+
+    # Close TITAN fully -> ClosedTrade carries BOTH entry_confidence=0.85 and final confidence=0.60; M09 slot freed!
+    await om.exit_position("TITAN", reason="MANUAL_EXIT")
+    assert "TITAN" not in om.open_positions
+    assert om.closed_trades[-1].entry_confidence == 0.85
+    assert om.closed_trades[-1].confidence == 0.60
+    assert gk.calculate_position_size(sig_sbi) > 0
+    assert sum(1 for v in wd.violations if v["rule_id"] == "M09_MAX_ONE_PER_SECTOR") == 0

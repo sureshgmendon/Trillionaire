@@ -450,16 +450,25 @@ class PortfolioRiskGatekeeper:
             )
             return 0
 
+        hc_raw = float(getattr(settings, "high_confidence_threshold", 0.80))
+        hc_thresh = hc_raw / 100.0 if hc_raw > 1.0 else hc_raw
+        sig_conf = float(signal.confidence or 0.0)
+        conf_mult = 1.5 if sig_conf >= hc_thresh else 1.0
+
         ladder_mult = 0.5 if self.bonus_half_size_active else 1.0
         if is_scalp:
-            capital_at_risk = self.allocated_capital * self.scalp_risk_pct * sentinel_multiplier * ladder_mult
+            capital_at_risk = (
+                self.allocated_capital * self.scalp_risk_pct * sentinel_multiplier * ladder_mult * conf_mult
+            )
         else:
             risk_fraction = (
                 self.risk_per_trade_pct
                 if 0.0 < self.risk_per_trade_pct <= 0.02
                 else (self.risk_per_trade_pct / 100.0)
             )
-            capital_at_risk = self.allocated_capital * risk_fraction * sentinel_multiplier * ladder_mult
+            capital_at_risk = (
+                self.allocated_capital * risk_fraction * sentinel_multiplier * ladder_mult * conf_mult
+            )
         target_shares = int(capital_at_risk // risk_per_share)
         if target_shares <= 0:
             logger.info(
@@ -475,14 +484,14 @@ class PortfolioRiskGatekeeper:
             # Combined 15-slot portfolio budget: each slot is capped evenly so slots 11-15 always retain capacity
             current_exposure = sum(pos.quantity * pos.ltp for pos in self.open_positions.values())
             available_exposure = max(0.0, max_allowed_exposure - current_exposure)
-            per_slot_notional_cap = max_allowed_exposure / total_slot_capacity
+            per_slot_notional_cap = (max_allowed_exposure / total_slot_capacity) * conf_mult
             available_exposure = min(available_exposure, per_slot_notional_cap)
         else:
             bucket_positions = scalp_positions if is_scalp else main_positions
             current_exposure = sum(pos.quantity * pos.ltp for pos in bucket_positions.values())
             available_exposure = max(0.0, max_allowed_exposure - current_exposure)
 
-        available_exposure = min(available_exposure, self.max_single_trade_notional * ladder_mult)
+        available_exposure = min(available_exposure, self.max_single_trade_notional * ladder_mult * conf_mult)
 
         if available_exposure <= 0.0:
             logger.warning(

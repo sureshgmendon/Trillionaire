@@ -87,6 +87,7 @@ class OrderManager:
         on_state_change: Optional[Callable[[], None]] = None,
         on_trade_closed: Optional[Callable[[ClosedTrade], None]] = None,
         candle_aggregator: Optional[Any] = None,
+        max_positions_per_sector: Optional[int] = None,
     ):
         self.bus = event_bus or bus
         self.broker = broker or PaperBroker(event_bus=self.bus)
@@ -119,6 +120,7 @@ class OrderManager:
         self.max_daily_trades: Optional[int] = (
             getattr(risk_gatekeeper, "max_daily_trades", None) if risk_gatekeeper is not None else None
         )
+        self._explicit_max_positions_per_sector = max_positions_per_sector
         # Live tick cache for price sanity validation
         self._latest_ticks: Dict[str, Tick] = {}
         # Active OCO exit legs: symbol -> {"sl_order_id": ..., "tp_order_id": ...}
@@ -137,6 +139,7 @@ class OrderManager:
         self._entry_strategies: Dict[str, str] = {}
         self._entry_confidence: Dict[str, Optional[float]] = {}
         self._entry_confidence_breakdown: Dict[str, Optional[Dict[str, Any]]] = {}
+        self._symbol_sector_map: Dict[str, str] = self._load_symbol_sector_map()
 
         # Wire up risk gatekeeper flatten handler
         if self.risk_gatekeeper is not None:
@@ -144,6 +147,112 @@ class OrderManager:
 
         # Wire up event subscribers
         self._register_subscribers()
+
+    def _load_symbol_sector_map(self) -> Dict[str, str]:
+        """Builds a normalized symbol -> parent_index sector map from config/sector_map.yaml."""
+        mapping: Dict[str, str] = {}
+        try:
+            from config.settings import settings as _cfg_settings
+
+            raw = _cfg_settings.load_sector_map()
+            for item in raw.get("stocks") or []:
+                if not isinstance(item, dict):
+                    continue
+                sym = str(item.get("tradingsymbol") or "").strip().upper()
+                sec = str(item.get("parent_index") or "").strip().upper()
+                if sym and sec:
+                    mapping[sym] = sec
+        except Exception:
+            pass
+        return mapping
+
+    def _get_sector_for_symbol(self, symbol: str, parent_index: Optional[str] = None) -> str:
+        sym_u = str(symbol or "").strip().upper()
+        if sym_u in self._symbol_sector_map:
+            return self._symbol_sector_map[sym_u]
+        if parent_index:
+            return str(parent_index).strip().upper()
+        return ""
+
+    def has_active_sector_position(
+        self,
+        symbol: str,
+        parent_index: Optional[str] = None,
+    ) -> Optional[str]:
+        """Returns conflicting open/pending symbol in the same NSE sector if M09 (max 1/sector) would be violated."""
+        if self._explicit_max_positions_per_sector is not None:
+            max_sec = int(self._explicit_max_positions_per_sector)
+        elif self.risk_gatekeeper is not None:
+            max_sec = int(getattr(self.risk_gatekeeper, "max_positions_per_sector", 1))
+        else:
+            max_sec = 1
+        if max_sec <= 0:
+            return None
+        if parent_index and str(symbol or "").strip().upper() not in self._symbol_sector_map:
+            self._symbol_sector_map[str(symbol).strip().upper()] = str(parent_index).strip().upper()
+        target_sec = self._get_sector_for_symbol(symbol, parent_index)
+        if not target_sec:
+            return None
+
+        active_syms = {
+            s for s, p in self.open_positions.items() if abs(int(getattr(p, "quantity", 0) or 0)) > 0
+        } | set(self._pending_entry_symbols)
+
+        matches = [
+            s for s in active_syms
+            if s != symbol and self._get_sector_for_symbol(s) == target_sec
+        ]
+        if len(matches) >= max_sec:
+            return matches[0]
+        return None
+
+    def _can_tighten_stop_loss(
+        self,
+        pos: Position,
+        new_sl: float,
+        current_ltp: Optional[float] = None,
+        effective_mtm: Optional[float] = None,
+    ) -> bool:
+        """
+        M06 Hard Invariant:
+        Never tighten active SL (raise SL on BUY or lower SL on SELL) unless:
+        1. Unrealized MTM profit is strictly positive (> 0), AND
+        2. Current LTP is strictly in the profitable direction vs entry_price, AND
+        3. New SL stays at least 1 tick (Rs.0.05) away from current LTP so it never fills immediately at a loss.
+        """
+        is_long = pos.side == Side.BUY
+        is_tightening = (new_sl > pos.stop_loss) if is_long else (new_sl < pos.stop_loss)
+        if not is_tightening:
+            return True
+
+        px = float(current_ltp or pos.ltp or 0.0)
+        entry = float(pos.average_entry_price)
+        mtm = float(effective_mtm if effective_mtm is not None else pos.unrealized_pnl)
+
+        if mtm <= 0.0:
+            logger.warning(
+                f"[M06 GUARD BLOCKED] {pos.tradingsymbol}: Refused SL tighten {pos.stop_loss:.2f} -> {new_sl:.2f} "
+                f"while MTM Rs.{mtm:.2f} <= 0"
+            )
+            return False
+
+        in_profit_dir = (px > entry) if is_long else (px < entry)
+        if not in_profit_dir:
+            logger.warning(
+                f"[M06 GUARD BLOCKED] {pos.tradingsymbol}: Refused SL tighten {pos.stop_loss:.2f} -> {new_sl:.2f} "
+                f"at LTP Rs.{px:.2f} vs Entry Rs.{entry:.2f}"
+            )
+            return False
+
+        safe_gap = (new_sl < px - 0.05) if is_long else (new_sl > px + 0.05)
+        if not safe_gap:
+            logger.warning(
+                f"[M06 GUARD BLOCKED] {pos.tradingsymbol}: Refused SL tighten to {new_sl:.2f} "
+                f"within 1 tick of LTP Rs.{px:.2f}"
+            )
+            return False
+
+        return True
 
     def _notify_state_change(self) -> None:
         if self.on_state_change is not None:
@@ -416,6 +525,14 @@ class OrderManager:
                 )
                 return None
 
+            sector_conflict = self.has_active_sector_position(sym, signal.parent_index)
+            if sector_conflict:
+                logger.warning(
+                    f"[M09 SECTOR GUARD BLOCKED] Blocked {sym} ({signal.parent_index}): "
+                    f"active/pending position {sector_conflict} already open in same sector"
+                )
+                return None
+
             if self.is_in_post_loss_cooldown(sym, eval_ist):
                 logger.warning(
                     f"[COOLDOWN LOCK] Blocked re-entry for {sym}: 30-minute post-trade cooldown active"
@@ -466,6 +583,8 @@ class OrderManager:
                     strategy_name=signal.strategy_name,
                     confidence=signal.confidence,
                     confidence_breakdown=conf_breakdown,
+                    entry_confidence=signal.confidence,
+                    entry_confidence_breakdown=conf_breakdown,
                     trade_group_id=order_id,
                     client_order_tag=client_tag,
                     status=OrderStatus.PENDING_NEW,
@@ -649,6 +768,7 @@ class OrderManager:
         order_id: str,
         trigger_price: Optional[float] = None,
         limit_price: Optional[float] = None,
+        enforce_m06: bool = False,
     ) -> Optional[Order]:
         """Modifies a pending SL/TP/LIMIT order price and keeps the attached Position bracket in sync."""
         ord_obj = self.orders.get(order_id)
@@ -660,6 +780,13 @@ class OrderManager:
         sym = ord_obj.tradingsymbol
         new_trig = round(float(trigger_price), 2) if trigger_price and trigger_price > 0 else ord_obj.trigger_price
         new_lim = round(float(limit_price), 2) if limit_price and limit_price > 0 else ord_obj.limit_price
+
+        if enforce_m06:
+            pos_chk = self.open_positions.get(sym)
+            is_sl_chk = ord_obj.order_type == OrderType.SL_LIMIT or (ord_obj.client_order_tag or "").startswith("sl_")
+            if pos_chk is not None and is_sl_chk and new_trig is not None:
+                if not self._can_tighten_stop_loss(pos_chk, new_trig, current_ltp=pos_chk.ltp):
+                    return ord_obj
 
         if hasattr(self.broker, "modify_order"):
             updated = await self.broker.modify_order(order_id, trigger_price=new_trig, limit_price=new_lim)
@@ -685,9 +812,12 @@ class OrderManager:
         if pos is not None:
             is_sl = ord_obj.order_type == OrderType.SL_LIMIT or (ord_obj.client_order_tag or "").startswith("sl_")
             if is_sl and new_trig is not None:
-                pos.stop_loss = new_trig
-                self._bracket_sl[sym] = new_trig
-                ord_obj.sl_price = new_trig
+                if (not enforce_m06) or self._can_tighten_stop_loss(pos, new_trig, current_ltp=pos.ltp):
+                    pos.stop_loss = new_trig
+                    self._bracket_sl[sym] = new_trig
+                    ord_obj.sl_price = new_trig
+                else:
+                    return ord_obj
             elif new_lim is not None and (ord_obj.is_exit or (ord_obj.client_order_tag or "").startswith("tp_")):
                 pos.target_price = new_lim
                 self._bracket_tp[sym] = new_lim
@@ -995,6 +1125,16 @@ class OrderManager:
                     strategy_name=order.strategy_name or self._entry_strategies.get(sym),
                     confidence=order.confidence if order.confidence is not None else self._entry_confidence.get(sym),
                     confidence_breakdown=order.confidence_breakdown or self._entry_confidence_breakdown.get(sym),
+                    entry_confidence=(
+                        order.entry_confidence
+                        if order.entry_confidence is not None
+                        else (order.confidence if order.confidence is not None else self._entry_confidence.get(sym))
+                    ),
+                    entry_confidence_breakdown=(
+                        order.entry_confidence_breakdown
+                        or order.confidence_breakdown
+                        or self._entry_confidence_breakdown.get(sym)
+                    ),
                 )
                 self.open_positions[sym] = pos
                 if self.risk_gatekeeper is not None:
@@ -1071,6 +1211,16 @@ class OrderManager:
                     )
                     resolved_conf = pos.confidence if pos.confidence is not None else order.confidence
                     resolved_breakdown = pos.confidence_breakdown or order.confidence_breakdown
+                    resolved_entry_conf = (
+                        pos.entry_confidence
+                        if pos.entry_confidence is not None
+                        else (order.entry_confidence if order.entry_confidence is not None else resolved_conf)
+                    )
+                    resolved_entry_bd = (
+                        pos.entry_confidence_breakdown
+                        or order.entry_confidence_breakdown
+                        or resolved_breakdown
+                    )
                     # Capture IMMUTABLE snapshot BEFORE modifying/deleting open position (preserving original initial_sl_price)
                     original_sl = pos.initial_sl_price or self._initial_sl.get(sym) or pos.stop_loss
                     closed_record = ClosedTrade(
@@ -1089,6 +1239,8 @@ class OrderManager:
                         strategy_name=resolved_strategy,
                         confidence=resolved_conf,
                         confidence_breakdown=resolved_breakdown,
+                        entry_confidence=resolved_entry_conf,
+                        entry_confidence_breakdown=resolved_entry_bd,
                         is_partial=is_partial_leg,
                         entry_time=entry_ts,
                         exit_time=exit_ts,
@@ -1121,11 +1273,13 @@ class OrderManager:
                                 c_per_sh = round(rt_c / max(1, rem_qty + filled_qty), 2)
                             except Exception:
                                 c_per_sh = 0.0
-                            pos.stop_loss = (
+                            cand_sl = (
                                 round(pos.average_entry_price + c_per_sh, 2)
                                 if is_long_pos
                                 else round(pos.average_entry_price - c_per_sh, 2)
                             )
+                            if self._can_tighten_stop_loss(pos, cand_sl, current_ltp=exit_price):
+                                pos.stop_loss = cand_sl
                         self._breakeven_advanced[sym] = True
                         self._bracket_sl[sym] = pos.stop_loss
                         dir_sign = 1.0 if is_long_pos else -1.0
@@ -1311,7 +1465,12 @@ class OrderManager:
         if progress >= 0.50 and not pos.halfway_sl_stepped:
             halfway_sl = round((orig_sl + entry) / 2.0, 2)
             improved = (halfway_sl > pos.stop_loss) if is_long else (halfway_sl < pos.stop_loss)
-            if improved:
+            if improved and self._can_tighten_stop_loss(
+                pos,
+                halfway_sl,
+                current_ltp=price,
+                effective_mtm=pos.unrealized_pnl if pos.unrealized_pnl != 0 else live_unrealized,
+            ):
                 pos.stop_loss = halfway_sl
                 self._bracket_sl[sym] = halfway_sl
                 legs_changed = True
@@ -1347,7 +1506,15 @@ class OrderManager:
                 safe_sl = round(entry + 0.75 * tp_dist, 2) if is_long else round(entry - 0.75 * tp_dist, 2)
                 self._tp_sl_lock_level[sym] = round(orig_tp, 2)
 
-            if (safe_sl > pos.stop_loss) if is_long else (safe_sl < pos.stop_loss):
+            if (
+                ((safe_sl > pos.stop_loss) if is_long else (safe_sl < pos.stop_loss))
+                and self._can_tighten_stop_loss(
+                    pos,
+                    safe_sl,
+                    current_ltp=price,
+                    effective_mtm=pos.unrealized_pnl if pos.unrealized_pnl != 0 else live_unrealized,
+                )
+            ):
                 pos.stop_loss = safe_sl
                 self._bracket_sl[sym] = safe_sl
             pos.profit_locked_at_tp = True
@@ -1394,7 +1561,11 @@ class OrderManager:
         pending_lock = self._tp_sl_lock_level.get(sym)
         if pending_lock is not None:
             crossed = (tick.ltp >= pending_lock) if is_long else (tick.ltp <= pending_lock)
-            if crossed and ((pending_lock > pos.stop_loss) if is_long else (pending_lock < pos.stop_loss)):
+            if (
+                crossed
+                and ((pending_lock > pos.stop_loss) if is_long else (pending_lock < pos.stop_loss))
+                and self._can_tighten_stop_loss(pos, pending_lock, current_ltp=tick.ltp)
+            ):
                 pos.stop_loss = pending_lock
                 self._bracket_sl[sym] = pending_lock
                 self._tp_sl_lock_level.pop(sym, None)
@@ -1416,7 +1587,7 @@ class OrderManager:
             if gain > 0 and tp_dist > 0 and (gain / tp_dist) >= 0.50:
                 halfway_sl = round((init_sl + pos.average_entry_price) / 2.0, 2)
                 improved = (halfway_sl > pos.stop_loss) if is_long else (halfway_sl < pos.stop_loss)
-                if improved:
+                if improved and self._can_tighten_stop_loss(pos, halfway_sl, current_ltp=tick.ltp):
                     pos.stop_loss = halfway_sl
                     self._bracket_sl[sym] = halfway_sl
                     sl_changed = True
@@ -1455,7 +1626,7 @@ class OrderManager:
                     if is_long
                     else (post_tax_breakeven < pos.stop_loss)
                 )
-                if improved_be:
+                if improved_be and self._can_tighten_stop_loss(pos, post_tax_breakeven, current_ltp=tick.ltp):
                     pos.stop_loss = post_tax_breakeven
                     self._breakeven_advanced[sym] = True
                     self._bracket_sl[sym] = pos.stop_loss
@@ -1529,8 +1700,7 @@ class OrderManager:
 
         pos.confidence = new_conf
         pos.confidence_breakdown = dict(breakdown) if breakdown is not None else None
-        self._entry_confidence[symbol] = new_conf
-        self._entry_confidence_breakdown[symbol] = pos.confidence_breakdown
+        # Immutable entry_confidence: NEVER overwrite self._entry_confidence or pos.entry_confidence
 
         pending_statuses = {
             OrderStatus.OPEN,
@@ -1542,9 +1712,11 @@ class OrderManager:
         for oid, ord_obj in list(self.orders.items()):
             if ord_obj.tradingsymbol != symbol:
                 continue
-            if oid == pos.entry_order_id or ord_obj.status in pending_statuses:
+            if ord_obj.status in pending_statuses:
                 ord_obj.confidence = new_conf
                 ord_obj.confidence_breakdown = pos.confidence_breakdown
+                if ord_obj.entry_confidence is None:
+                    ord_obj.entry_confidence = pos.entry_confidence
                 self._persist_order_to_redis(ord_obj)
 
         self._notify_state_change()

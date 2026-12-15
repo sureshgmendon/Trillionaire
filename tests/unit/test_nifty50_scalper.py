@@ -307,11 +307,11 @@ async def test_scalper_0918_start_mtf_macd_2bar_no_flat_ema_cpr_block(monkeypatc
     sell_sig = emitted[0]
     assert sell_sig.tradingsymbol == "TCS"
     assert sell_sig.side == Side.SELL
-    # Strict >= 1.8x Reward-to-Risk breathing space: SL (18%-22% ADR, min Rs.6) & TP (34%-42% ADR, min Rs.11)
+    # High-ADR TCS (> Rs.50): capped at 20.0-point target preserving >= 1.8x RR
     sl_sell = round(sell_sig.stop_loss - sell_sig.entry_price, 2)
     tp_sell = round(sell_sig.entry_price - sell_sig.target_price, 2)
-    assert 18.0 <= sl_sell <= 22.0
-    assert 34.0 <= tp_sell <= 42.0
+    assert tp_sell == 20.0
+    assert sl_sell <= 11.15
     assert tp_sell >= round(1.8 * sl_sell, 2)
 
     # 2) Unanimous 3 green 09:15-09:17 bars on RELIANCE -> triggers right at 09:18 IST even with flat EMA & inside CPR
@@ -330,8 +330,8 @@ async def test_scalper_0918_start_mtf_macd_2bar_no_flat_ema_cpr_block(monkeypatc
     assert buy_sig.side == Side.BUY
     sl_buy = round(buy_sig.entry_price - buy_sig.stop_loss, 2)
     tp_buy = round(buy_sig.target_price - buy_sig.entry_price, 2)
-    assert 18.0 <= sl_buy <= 22.0
-    assert 34.0 <= tp_buy <= 42.0
+    assert tp_buy == 20.0
+    assert sl_buy <= 11.15
     assert tp_buy >= round(1.8 * sl_buy, 2)
 
 
@@ -486,8 +486,8 @@ async def test_no_15m_dual_break_early_exit_and_pure_mtf_macd_rules(monkeypatch)
     assert emitted[0].side == Side.BUY
     lt_sl = round(emitted[0].entry_price - emitted[0].stop_loss, 2)
     lt_tp = round(emitted[0].target_price - emitted[0].entry_price, 2)
-    assert 14.4 <= lt_sl <= 17.6
-    assert round(1.8 * lt_sl, 2) <= lt_tp <= 33.6
+    assert lt_tp == 20.0
+    assert lt_sl <= 11.15
     assert lt_tp >= round(1.8 * lt_sl, 2)
 
     # After 14:15 IST cutoff -> blocked cleanly
@@ -630,7 +630,7 @@ def test_portfolio_risk_isolated_scalp_slot_and_sizing():
         strategy_name="NIFTY50_SCALP",
         generated_at_ist=_ist(9, 18),
     )
-    assert gatekeeper.calculate_position_size(scalp_sig) == 40
+    assert gatekeeper.calculate_position_size(scalp_sig) == 60  # 1.5x HIGH-confidence boost at 0.82 >= 0.80
 
     gatekeeper.register_position(
         Position(
@@ -873,7 +873,7 @@ def test_15_slots_10_main_plus_5_scalp_with_4_5x_leverage():
             entry_price=2000.0,
             stop_loss=1990.0,
             target_price=2025.0,
-            confidence=0.85,
+            confidence=0.75,
             strategy_name="TREND_MOMENTUM",
             generated_at_ist=_ist(9, 45),
         )
@@ -1048,7 +1048,7 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
     assert sig_buy.side == Side.BUY
     assert sig_buy.target_price > sig_buy.entry_price
     adr_buy = sig_buy.metadata["adr_rupees"]
-    expected_sl_buy = max(6.0, round(0.18 * adr_buy, 2))
+    expected_sl_buy = max(6.0, round(round((0.18 * adr_buy) / 0.05) * 0.05, 2))
     assert expected_sl_buy <= sig_buy.metadata["adr_sl_dist"] <= max(6.0, round(0.22 * adr_buy, 2))
     assert sig_buy.metadata["adr_tp_dist"] >= max(11.0, round(1.8 * sig_buy.metadata["adr_sl_dist"], 2))
     assert sig_buy.metadata["adr_tp_dist"] <= max(11.0, round(0.42 * adr_buy, 2), round(1.8 * sig_buy.metadata["adr_sl_dist"], 2))
@@ -1149,15 +1149,10 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
     assert tpd1 >= round(1.8 * sld1, 2)
 
     _, _, sld2, tpd2 = compute_adr_scaled_sl_tp(3500.0, Side.SELL, adr_rupees=68.0)
-    assert round(0.18 * 68.0, 2) <= sld2 <= round(0.22 * 68.0, 2)
-    assert round(0.34 * 68.0, 2) <= tpd2 <= round(0.42 * 68.0, 2)
-    assert tpd2 >= round(1.8 * sld2, 2)
+    assert tpd2 <= 20.0 and tpd2 >= round(1.8 * sld2, 2)
 
     _, _, sld3, tpd3 = compute_adr_scaled_sl_tp(6500.0, Side.BUY, adr_rupees=140.0)
-    assert round(0.18 * 140.0, 2) <= sld3 <= round(0.22 * 140.0, 2)
-    assert round(0.34 * 140.0, 2) <= tpd3 <= round(0.42 * 140.0, 2)
-    assert tpd3 >= round(1.8 * sld3, 2)
-    assert sld3 > sld2 > sld1 and tpd3 > tpd2 > tpd1
+    assert tpd3 == 20.0 and sld3 <= 11.15 and tpd3 >= round(1.8 * sld3, 2)
 
     # 2. Single-trade notional cap Rs.2,50,000 + 4.0x post-tax charges & >= 1.75x RR gate
     gatekeeper = PortfolioRiskGatekeeper(
@@ -1305,8 +1300,8 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
         CandleCloseEvent(candle=_candle("BAJAJHLDNG", Timeframe.M5, 10, 5, 6495.0, 6525.0, 6490.0, 6500.0, vwap=6460.0, atr_14=20.0))
     )
     assert sig_bajaj is not None
-    assert round(0.18 * 140.0, 2) <= sig_bajaj.metadata["adr_sl_dist"] <= round(0.22 * 140.0, 2)
-    assert round(0.34 * 140.0, 2) <= sig_bajaj.metadata["adr_tp_dist"] <= round(0.42 * 140.0, 2)
+    assert sig_bajaj.metadata["adr_tp_dist"] == 20.0
+    assert sig_bajaj.metadata["adr_sl_dist"] <= 11.15
     assert sig_bajaj.metadata["adr_tp_dist"] >= round(1.8 * sig_bajaj.metadata["adr_sl_dist"], 2)
 
     # Stock >= Rs.1,000 with sufficient breathing space ADR = Rs.18.0 (< 70% swing used) enforces min floors >= 6.0 SL & >= 11.0 TP
@@ -1332,8 +1327,8 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
     await bus.publish(CandleCloseEvent(candle=_candle("BAJAJHLDNG", Timeframe.M1, 10, 9, 6490.0, 6508.0, 6488.0, 6500.0, vwap=6460.0)))
     assert len(scalper.emitted_signals) == 1
     assert scalper.emitted_signals[0].tradingsymbol == "BAJAJHLDNG"
-    assert round(0.18 * 140.0, 2) <= scalper.emitted_signals[0].metadata["adr_sl_dist"] <= round(0.22 * 140.0, 2)
-    assert round(0.34 * 140.0, 2) <= scalper.emitted_signals[0].metadata["adr_tp_dist"] <= round(0.42 * 140.0, 2)
+    assert scalper.emitted_signals[0].metadata["adr_tp_dist"] == 20.0
+    assert scalper.emitted_signals[0].metadata["adr_sl_dist"] <= 11.15
     assert scalper.emitted_signals[0].metadata["adr_tp_dist"] >= round(1.8 * scalper.emitted_signals[0].metadata["adr_sl_dist"], 2)
 
     # 4. Atomic 1-position-per-symbol duplicate lock prevents concurrent same-second duplicate orders
@@ -1949,8 +1944,9 @@ async def test_universal_high_confidence_protection_and_dynamic_live_confidence(
     )
     await bus.publish(CandleCloseEvent(candle=weak_candle))
     assert pos.confidence < 0.80
+    assert pos.entry_confidence == 1.0
     assert any(ev.symbol == "HDFCBANK" and ev.position.confidence < 0.80 for ev in pos_events)
-    assert om.orders[entry_ord.order_id].confidence == pos.confidence
+    assert om.orders[entry_ord.order_id].entry_confidence == 1.0
 
     # Now that confidence dropped below 80%, PROFIT_LOCK protection dynamically applies
     await om.flatten_all_positions(reason="PROFIT_LOCK_FLOOR_REACHED")

@@ -99,13 +99,13 @@ def test_dynamic_position_sizing_sentinel_multipliers(test_bus: EventBus):
         generated_at_ist=datetime(2026, 3, 10, 10, 15, tzinfo=IST_TZ),
     )
 
-    # 1. Normal Sentinel (1.0x): Rs. 500 / Rs. 20 = 25 shares
+    # 1. Normal Sentinel (1.0x) with 1.5x HIGH-confidence boost (0.85 >= 0.80): Rs.750 / Rs.20 = 37 shares
     size_normal = risk_guard.calculate_position_size(signal, sentinel_multiplier=1.0)
-    assert size_normal == 25
+    assert size_normal == 37
 
-    # 2. Caution Sentinel (0.5x): Rs. 250 / Rs. 20 = 12 shares
+    # 2. Caution Sentinel (0.5x) with 1.5x HIGH-confidence boost: Rs.375 / Rs.20 = 18 shares
     size_caution = risk_guard.calculate_position_size(signal, sentinel_multiplier=0.5)
-    assert size_caution == 12
+    assert size_caution == 18
 
     # 3. Lockout Sentinel (0.0x): 0 shares
     size_lockout = risk_guard.calculate_position_size(signal, sentinel_multiplier=0.0)
@@ -172,10 +172,9 @@ def test_position_sizing_leverage_and_max_positions(test_bus: EventBus):
     # Close one position to free a slot
     risk_guard.close_position("TCS", realized_pnl=100.0)
     # Remaining exposure is 50 * 2000 = 1,00,000. Capacity = 2,00,000.
-    # Risk budget: 2% of 100k = Rs. 2,000. Risk/share = 20 -> 100 shares.
-    # Exposure of 100 shares * 1500 = 1,50,000 <= 2,00,000 capacity.
+    # Risk budget with 1.5x HIGH-confidence boost: 1.5 * 2000 = 3000 -> 150 shares, capped by 200k // 1500 = 133 shares
     size_allowed = risk_guard.calculate_position_size(signal3, sentinel_multiplier=1.0)
-    assert size_allowed == 100
+    assert size_allowed == 133
 
 
 def test_position_sizing_timing_window(test_bus: EventBus):
@@ -375,6 +374,7 @@ async def test_order_manager_marketable_limits_and_rate_limiter(test_bus: EventB
         broker=broker,
         max_orders_per_sec=10,
         marketable_buffer_pct=0.001,
+        max_positions_per_sector=0,
     )
 
     # Marketable limit price checks
