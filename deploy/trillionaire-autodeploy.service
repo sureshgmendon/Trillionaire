@@ -26,7 +26,7 @@ Environment="TRILLIONAIRE_REPO_DIR=/home/ubuntu/Trillionaire"
 Environment="TRILLIONAIRE_AUTODEPLOY_INTERVAL=15"
 ExecStart=/usr/bin/env bash /home/ubuntu/Trillionaire/scripts/auto_deploy_watcher.sh
 Restart=always
-RestartSec=10s
+RestartSec=10
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=trillionaire-autodeploy

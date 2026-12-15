@@ -303,8 +303,9 @@ def test_auto_deploy_watcher_script_syntax_and_invariants() -> None:
     watcher_txt = watcher_raw.decode("utf-8")
     assert "git fetch origin main" in watcher_txt
     assert "chown -R" in watcher_txt
+    assert "git checkout -- logs/ research_lab/ sentinel/" in watcher_txt
     assert "git checkout -- ." in watcher_txt
-    assert "git pull origin main" in watcher_txt
+    assert "git pull --ff-only origin main" in watcher_txt
     assert "docker compose" in watcher_txt
     assert "up -d --build" in watcher_txt
     assert "docker restart" in watcher_txt

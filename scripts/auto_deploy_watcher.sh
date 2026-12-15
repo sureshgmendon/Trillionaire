@@ -99,6 +99,10 @@ check_and_deploy_once() {
 
   cd "$REPO_DIR"
 
+  # Ensure runtime directories have clean ownership and reset tracked runtime artifacts before fetch/pull
+  fix_host_permissions
+  git checkout -- logs/ research_lab/ sentinel/ 2>/dev/null || true
+
   if ! git fetch origin main --quiet 2>/dev/null; then
     log_event "WARN" "git fetch origin main failed cleanly; retrying next cycle."
     return 0
@@ -125,13 +129,16 @@ check_and_deploy_once() {
   # Fix permissions before resetting local working tree
   fix_host_permissions
 
+  if ! git checkout -- logs/ research_lab/ sentinel/ 2>/dev/null || true; then
+    true
+  fi
   if ! git checkout -- . ; then
     log_event "ERROR" "git checkout -- . failed during auto-deploy to ${remote_short}"
     return 1
   fi
 
-  if ! git pull origin main ; then
-    log_event "ERROR" "git pull origin main failed during auto-deploy to ${remote_short}"
+  if ! git pull --ff-only origin main ; then
+    log_event "ERROR" "git pull --ff-only origin main failed during auto-deploy to ${remote_short}"
     return 1
   fi
 
