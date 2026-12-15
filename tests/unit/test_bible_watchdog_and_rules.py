@@ -42,7 +42,7 @@ def test_bible_defaults_and_entry_confidence_clamp():
     assert settings.min_trade_price == 750.0
     assert settings.max_trade_price == 100000.0
     assert settings.max_single_trade_notional == 150000.0
-    assert settings.min_entry_confidence == 0.50
+    assert settings.min_entry_confidence == 0.60
     assert settings.high_confidence_threshold == 0.80
 
     # At entry (is_entry=True), score is clamped >= 50% (never 40% like PGHH bug)
@@ -105,7 +105,7 @@ async def test_risk_and_order_manager_block_sub_50_entry_signals():
     assert gk.calculate_position_size(sub50_sig) == 0
     assert await om.submit_signal_order(sub50_sig, quantity=5) is None
 
-    ok_sig = sub50_sig.model_copy(update={"signal_id": "sig-pghh-50", "confidence": 0.50})
+    ok_sig = sub50_sig.model_copy(update={"signal_id": "sig-pghh-60", "confidence": 0.60})
     assert gk.calculate_position_size(ok_sig) > 0
 
 

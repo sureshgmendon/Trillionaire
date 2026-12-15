@@ -8,9 +8,9 @@ If any proposed code or configuration change conflicts with a rule below, **STOP
 
 ## Core Invariants
 
-### R1 — Minimum Entry Confidence Floor (`>= 50%`)
-- No new intraday position may ever be entered below `min_entry_confidence` (default `0.50` / `50%`, never `< 50%` at entry).
-- `compute_trade_confidence(..., is_entry=True)` strictly clamps initial entry confidence to `[0.50, 1.00]`, and `LiveStrategyRunner`, `Nifty50Scalper`, `PortfolioRiskGatekeeper`, and `OrderManager` enforce `min_entry_confidence` before submitting any order.
+### R1 — Minimum Entry Confidence Floor (`>= 60%`)
+- No new intraday position may ever be entered below `min_entry_confidence` (default `0.60` / `60%`, never `< 60%` by default).
+- `compute_trade_confidence(..., is_entry=True)` strictly clamps initial entry confidence to `[0.50, 1.00]`, and `LiveStrategyRunner`, `Nifty50Scalper`, `PortfolioRiskGatekeeper`, and `OrderManager` enforce `min_entry_confidence` (`0.60`) before submitting any order.
 - After an entry fills, live open-position recalculation (`is_entry=False`) may drop dynamically below `50%` when `30m`/`1H` MACD, EMA20 slope, or CPR alignment deteriorate.
 
 ### R2 — Universal `80%+` (`HIGH`) Conviction Protection Across All Strategies

@@ -118,7 +118,7 @@ class UpdateSettingsRequest(BaseModel):
     max_trade_price: Optional[float] = Field(default=None, gt=0, description="Maximum share price (INR) alias")
     min_daily_adr: Optional[float] = Field(default=None, ge=0, description="Minimum 14-day daily ADR / swing (INR)")
     min_daily_adr_rupees: Optional[float] = Field(default=None, ge=0, description="Alias for min_daily_adr")
-    min_entry_confidence: Optional[float] = Field(default=None, ge=0.0, le=100.0, description="Min signal confidence (0.50-1.0 or 50-100)")
+    min_entry_confidence: Optional[float] = Field(default=None, ge=0.0, le=100.0, description="Min signal confidence (0.60-1.0 or 60-100)")
     high_confidence_threshold: Optional[float] = Field(default=None, ge=0.5, le=100.0, description="High conviction ride threshold (0.80 or 80)")
     enforce_top20_watchlist: Optional[bool] = Field(default=None, description="Restrict trading strictly to Top 20 Nifty 50 watchlist")
     enable_profit_lock: Optional[bool] = Field(default=None, description="Enable +Rs.5,000 (+1.0%) Profit-Lock & +Rs.6,000 Bonus Ladder")
@@ -207,7 +207,7 @@ async def get_runtime_settings(engine: TrillionaireEngine = Depends(get_engine))
         "max_trade_price": float(getattr(settings, "effective_max_stock_price", getattr(settings, "max_trade_price", 100000.0))),
         "min_daily_adr": float(getattr(settings, "min_daily_adr_rupees", 10.0)),
         "min_daily_adr_rupees": float(getattr(settings, "min_daily_adr_rupees", 10.0)),
-        "min_entry_confidence": float(getattr(settings, "min_entry_confidence", 0.50)),
+        "min_entry_confidence": float(getattr(settings, "min_entry_confidence", 0.60)),
         "high_confidence_threshold": float(getattr(settings, "high_confidence_threshold", 0.80)),
         "enforce_top20_watchlist": bool(getattr(settings, "enforce_top20_watchlist", False)),
         "enable_profit_lock": bool(getattr(settings, "enable_profit_lock", True)),

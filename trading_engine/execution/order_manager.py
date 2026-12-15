@@ -113,6 +113,7 @@ class OrderManager:
         self._exiting_symbols: set[str] = set()
         # Atomic per-symbol duplicate entry locks, 30-min post-trade cooldown, & session direction locks
         self._symbol_locks: Dict[str, asyncio.Lock] = {}
+        self._sector_entry_lock: asyncio.Lock = asyncio.Lock()
         self._pending_entry_symbols: set[str] = set()
         self._last_loss_exit_at: Dict[str, datetime] = {}
         self._last_closed_exit_at: Dict[str, datetime] = {}
@@ -510,7 +511,7 @@ class OrderManager:
         async with self._get_symbol_lock(sym):
             from config.settings import settings as _cfg_settings
 
-            min_entry_raw = float(getattr(_cfg_settings, "min_entry_confidence", 0.50))
+            min_entry_raw = float(getattr(_cfg_settings, "min_entry_confidence", 0.60))
             min_entry_conf = max(0.50, min_entry_raw / 100.0 if min_entry_raw > 1.0 else min_entry_raw)
             if signal.confidence is not None and float(signal.confidence) < min_entry_conf:
                 logger.warning(
@@ -519,46 +520,47 @@ class OrderManager:
                 )
                 return None
 
-            if self.has_active_or_pending_entry(sym):
-                logger.warning(
-                    f"[DUPLICATE LOCK] Blocked duplicate entry order for {sym}: active position or pending entry already exists"
-                )
-                return None
-
-            sector_conflict = self.has_active_sector_position(sym, signal.parent_index)
-            if sector_conflict:
-                logger.warning(
-                    f"[M09 SECTOR GUARD BLOCKED] Blocked {sym} ({signal.parent_index}): "
-                    f"active/pending position {sector_conflict} already open in same sector"
-                )
-                return None
-
-            if self.is_in_post_loss_cooldown(sym, eval_ist):
-                logger.warning(
-                    f"[COOLDOWN LOCK] Blocked re-entry for {sym}: 30-minute post-trade cooldown active"
-                )
-                return None
-
-            if self.has_opposite_session_trade(sym, signal.side, eval_ist):
-                logger.warning(
-                    f"[FLIP-FLOP LOCK] Blocked {signal.side.value} on {sym}: opposite direction already traded today"
-                )
-                return None
-
-            effective_max_daily = (
-                self.max_daily_trades
-                if self.max_daily_trades is not None
-                else (getattr(self.risk_gatekeeper, "max_daily_trades", None) if self.risk_gatekeeper is not None else None)
-            )
-            if effective_max_daily is not None and effective_max_daily > 0:
-                entries_today = self.count_daily_entries(eval_ist.date())
-                if entries_today >= effective_max_daily:
+            async with self._sector_entry_lock:
+                if self.has_active_or_pending_entry(sym):
                     logger.warning(
-                        f"[DAILY TRADE CAP] Blocked {sym}: max_daily_trades ({entries_today}/{effective_max_daily}) reached"
+                        f"[DUPLICATE LOCK] Blocked duplicate entry order for {sym}: active position or pending entry already exists"
                     )
                     return None
 
-            self._pending_entry_symbols.add(sym)
+                sector_conflict = self.has_active_sector_position(sym, signal.parent_index)
+                if sector_conflict:
+                    logger.warning(
+                        f"[M09 SECTOR GUARD BLOCKED] Blocked {sym} ({signal.parent_index}): "
+                        f"active/pending position {sector_conflict} already open in same sector"
+                    )
+                    return None
+
+                if self.is_in_post_loss_cooldown(sym, eval_ist):
+                    logger.warning(
+                        f"[COOLDOWN LOCK] Blocked re-entry for {sym}: 30-minute post-trade cooldown active"
+                    )
+                    return None
+
+                if self.has_opposite_session_trade(sym, signal.side, eval_ist):
+                    logger.warning(
+                        f"[FLIP-FLOP LOCK] Blocked {signal.side.value} on {sym}: opposite direction already traded today"
+                    )
+                    return None
+
+                effective_max_daily = (
+                    self.max_daily_trades
+                    if self.max_daily_trades is not None
+                    else (getattr(self.risk_gatekeeper, "max_daily_trades", None) if self.risk_gatekeeper is not None else None)
+                )
+                if effective_max_daily is not None and effective_max_daily > 0:
+                    entries_today = self.count_daily_entries(eval_ist.date())
+                    if entries_today >= effective_max_daily:
+                        logger.warning(
+                            f"[DAILY TRADE CAP] Blocked {sym}: max_daily_trades ({entries_today}/{effective_max_daily}) reached"
+                        )
+                        return None
+
+                self._pending_entry_symbols.add(sym)
             try:
                 # 1. Rate limiter check
                 self._check_rate_limit()
@@ -1721,4 +1723,13 @@ class OrderManager:
 
         self._notify_state_change()
         await self.bus.publish(PositionUpdatedEvent(symbol=symbol, position=pos, timestamp_ist=ts))
+
+        # Emergency exit if live confidence collapses below 40% (< 0.40)
+        if new_conf < 0.40 and symbol in self.open_positions:
+            logger.warning(
+                f"[CONFIDENCE STOP] {symbol} live confidence dropped to {new_conf * 100:.0f}% (< 40%) — "
+                f"triggering immediate CONFIDENCE_STOP exit"
+            )
+            await self.exit_position(symbol, reason="CONFIDENCE_STOP")
+
         return True

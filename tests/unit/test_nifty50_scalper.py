@@ -283,6 +283,7 @@ async def test_scalper_0918_start_mtf_macd_2bar_no_flat_ema_cpr_block(monkeypatc
     - BUY/SELL requires 1H/2H/4H + 30m MACD bias, M5 MACD crossover, 2 matching M1 bars, LTP>=1500, and wide safety SL.
     """
     monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
+    monkeypatch.setattr(settings, "min_entry_confidence", 0.50)
     bus = EventBus()
     emitted: List[Signal] = []
 
@@ -352,6 +353,7 @@ async def test_no_15m_dual_break_early_exit_and_pure_mtf_macd_rules(monkeypatch)
     from trading_engine.strategy.live_runner import LiveStrategyRunner
 
     monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
+    monkeypatch.setattr(settings, "min_entry_confidence", 0.50)
     assert settings.enforce_top20_watchlist is False
     assert settings.min_stock_price == 750.0
     assert settings.max_stock_price == 100000.0
@@ -513,6 +515,7 @@ async def test_single_candle_close_subscription_and_gemini_routing(monkeypatch):
 
     # 1) Single CandleCloseEvent subscription & deduplicated M1 eval count
     monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
+    monkeypatch.setattr(settings, "min_entry_confidence", 0.50)
     bus = EventBus()
     engine = TrillionaireEngine(trading_mode=TradingMode.PAPER, event_bus=bus)
     handlers = bus._subscribers.get(CandleCloseEvent, [])
@@ -971,6 +974,7 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
         oos_profit_factor=1.6,
         is_active=True,
     )
+    monkeypatch.setattr(settings, "min_entry_confidence", 0.50)
     runner = LiveStrategyRunner(event_bus=bus, profiles={"ICICIBANK": prof})
     runner.seed_prev_close("ICICIBANK", 1000.0)
     runner.seed_opening_range("ICICIBANK", or_high=1019.0, or_low=1014.0)
@@ -984,6 +988,7 @@ async def test_morning_gap_fill_strategy_and_xlsx_strategy_column(monkeypatch):
     )
 
     monkeypatch.setattr(settings, "enable_vision_filter", False)
+    monkeypatch.setattr(settings, "min_entry_confidence", 0.50)
     monkeypatch.setattr(settings, "enable_gap_fill_strategy", True)
 
     # Opening bar establishes +1.6% session open (1016 vs 1000) -> primary TREND_MOMENTUM won't trigger SHORT cleanly if ema_200 is below close,
@@ -1126,6 +1131,7 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
     assert settings.min_daily_adr_rupees == 10.0
     assert settings.max_daily_swing_used_pct == 0.70
     monkeypatch.setattr(settings, "enable_vision_filter", False)
+    monkeypatch.setattr(settings, "min_entry_confidence", 0.50)
 
     # 1. Positive expectancy breathing-space SL (18%-22% ADR, min Rs.6.00) & TP (34%-42% ADR, min Rs.11.00, TP >= 1.8*SL) across Rs.1,000 -> Rs.7,000
     sl_10, tp_10, sld_10, tpd_10 = compute_adr_scaled_sl_tp(1100.0, Side.BUY, adr_rupees=10.0)
@@ -1316,6 +1322,7 @@ async def test_min_price_1000_min_adr_10_notional_250k_and_adr_scaled_targets(mo
 
     # NIFTY50_SCALP also evaluates Rs.1,000-Rs.7,000 (fires at Rs.6,500 and enforces TP >= 1.8*SL)
     monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
+    monkeypatch.setattr(settings, "min_entry_confidence", 0.50)
     scalper = Nifty50Scalper(event_bus=bus, sentinel_orchestrator=_DummySentinel(), strategy_runner=runner)
     scalper.seed_daily_adr("BAJAJHLDNG", 140.0)
     for interval_min in (30, 60, 120, 240):
@@ -1383,6 +1390,7 @@ async def test_nifty50_scalper_stock_stage_funnel_logs_and_midday_restart_ready(
     from trading_engine.strategy.live_runner import LiveStrategyRunner
 
     monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
+    monkeypatch.setattr(settings, "min_entry_confidence", 0.50)
     bus = EventBus()
     captured_stock_logs: List[Dict[str, Any]] = []
 
@@ -1517,7 +1525,9 @@ async def test_daily_swing_exhaustion_70_pct_guard_and_metrics(monkeypatch, tmp_
     from trading_engine.strategy.live_runner import LiveStrategyRunner
 
     monkeypatch.setattr(settings, "enable_vision_filter", False)
+    monkeypatch.setattr(settings, "min_entry_confidence", 0.50)
     monkeypatch.setattr(settings, "enable_nifty50_scalp", True)
+    monkeypatch.setattr(settings, "min_entry_confidence", 0.50)
     monkeypatch.setattr(settings, "max_daily_swing_used_pct", 0.70)
 
     bus = EventBus()
@@ -1828,6 +1838,7 @@ async def test_universal_high_confidence_protection_and_dynamic_live_confidence(
         assert sub not in tracked
 
     monkeypatch.setattr(settings, "enable_vision_filter", False)
+    monkeypatch.setattr(settings, "min_entry_confidence", 0.50)
     monkeypatch.setattr(settings, "enable_early_trend_exit", True)
     monkeypatch.setattr(settings, "enable_partial_booking", True)
     monkeypatch.setattr(settings, "enable_profit_trade_manager", True)

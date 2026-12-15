@@ -802,3 +802,85 @@ async def test_immutable_entry_confidence_m06_m09_1_5x_sizing_and_20pt_adr_cap(m
     assert om.closed_trades[-1].confidence == 0.60
     assert gk.calculate_position_size(sig_sbi) > 0
     assert sum(1 for v in wd.violations if v["rule_id"] == "M09_MAX_ONE_PER_SECTOR") == 0
+
+
+@pytest.mark.asyncio
+async def test_60pct_entry_gate_40pct_confidence_stop_80pct_upgrade_and_atomic_m09(monkeypatch):
+    """
+    Verifies:
+    1. Entries below 60% (< 0.60, e.g. 0.55) are rejected by both RiskGatekeeper & OrderManager, while >= 0.60 pass.
+    2. Live confidence dropping < 40% (< 0.40) triggers immediate CONFIDENCE_STOP exit and cancels OCO brackets.
+    3. Live confidence climbing >= 80% on a 60% entry dynamically skips +1R partial booking / PROFIT_LOCK.
+    4. Normalized atomic M09 sector lock blocks simultaneous same-sector entries (HINDUNILVR + MARICO).
+    """
+    import asyncio
+
+    monkeypatch.setattr(settings, "min_entry_confidence", 0.60)
+    monkeypatch.setattr(settings, "high_confidence_threshold", 0.80)
+    monkeypatch.setattr(settings, "enable_partial_booking", True)
+
+    bus = EventBus()
+    gk = PortfolioRiskGatekeeper(event_bus=bus, tier_name="TIER_0_PAPER", allocated_capital=500000.0, trading_mode=TradingMode.PAPER)
+    broker = PaperBroker(event_bus=bus, slippage_rate=0.0)
+    om = OrderManager(event_bus=bus, broker=broker, risk_gatekeeper=gk, enable_oco_brackets=True)
+
+    t0 = datetime(2026, 12, 15, 10, 0, tzinfo=IST_TZ)
+
+    # 1) Entry confidence < 0.60 (55%) rejected; 0.62 accepted
+    sig_55 = Signal(
+        signal_id="sig-hul-55",
+        tradingsymbol="HINDUNILVR",
+        parent_index="NIFTY FMCG",
+        side=Side.BUY,
+        entry_price=2400.0,
+        stop_loss=2388.0,
+        target_price=2424.0,
+        confidence=0.55,
+        strategy_name="TREND_MOMENTUM",
+        generated_at_ist=t0,
+    )
+    assert gk.calculate_position_size(sig_55) == 0
+    assert await om.submit_signal_order(sig_55, quantity=5) is None
+
+    broker.set_latest_tick(Tick(instrument_token=356865, tradingsymbol="HINDUNILVR", timestamp_ist=t0, ltp=2400.0, volume=4000, bid=2399.9, ask=2400.1))
+    broker.set_latest_tick(Tick(instrument_token=1041153, tradingsymbol="MARICO", timestamp_ist=t0, ltp=800.0, volume=4000, bid=799.9, ask=800.1))
+
+    sig_hul_62 = sig_55.model_copy(update={"signal_id": "sig-hul-62", "confidence": 0.62})
+    sig_marico_68 = Signal(
+        signal_id="sig-marico-68",
+        tradingsymbol="MARICO",
+        parent_index="nifty fmcg",  # intentionally mixed-case to verify normalization
+        side=Side.BUY,
+        entry_price=800.0,
+        stop_loss=790.0,
+        target_price=820.0,
+        confidence=0.68,
+        strategy_name="HIGH_RVOL_BREAKOUT",
+        generated_at_ist=t0,
+    )
+    assert gk.calculate_position_size(sig_hul_62) > 0
+
+    # 4) Concurrent same-sector submissions via asyncio.gather -> strictly 1 allowed by atomic M09 lock
+    res_hul, res_marico = await asyncio.gather(
+        om.submit_signal_order(sig_hul_62, quantity=10),
+        om.submit_signal_order(sig_marico_68, quantity=10),
+    )
+    assert (res_hul is not None) ^ (res_marico is not None)
+    active_sym = "HINDUNILVR" if res_hul is not None else "MARICO"
+    pos = om.open_positions[active_sym]
+    assert pos.entry_confidence == (0.62 if active_sym == "HINDUNILVR" else 0.68)
+
+    # 3) Live confidence upgrades >= 0.80 -> skips +1R partial booking & PROFIT_LOCK
+    await om.update_position_confidence(active_sym, 0.86, {"base": 50, "ema20_slope": 15, "ema20_cpr": 10, "ema200_align": 10, "volume_sector": 1, "total": 86, "tier": "HIGH"}, timestamp_ist=t0)
+    assert pos.confidence == 0.86
+    jump_ltp = 2420.0 if active_sym == "HINDUNILVR" else 818.0
+    await bus.publish(TickEvent(tick=Tick(instrument_token=1, tradingsymbol=active_sym, timestamp_ist=t0, ltp=jump_ltp, volume=6000, bid=jump_ltp - 0.1, ask=jump_ltp + 0.1)))
+    assert pos.partial_booked is False
+    assert pos.quantity == 10
+    assert await om.exit_position(active_sym, reason="PROFIT_LOCK") is None
+
+    # 2) Live confidence collapses < 0.40 (35%) -> triggers immediate CONFIDENCE_STOP exit!
+    await om.update_position_confidence(active_sym, 0.35, {"base": 20, "ema20_slope": 15, "total": 35, "tier": "WEAK"}, timestamp_ist=t0)
+    assert active_sym not in om.open_positions
+    assert om.closed_trades[-1].exit_reason == "CONFIDENCE_STOP"
+    assert om.closed_trades[-1].confidence == 0.35

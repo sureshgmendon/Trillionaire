@@ -642,7 +642,7 @@ class Nifty50Scalper:
             sector_aligned=sector_aligned,
             is_entry=True,
         )
-        min_entry_raw = float(getattr(settings, "min_entry_confidence", 0.50))
+        min_entry_raw = float(getattr(settings, "min_entry_confidence", 0.60))
         min_entry_conf = max(0.50, min_entry_raw / 100.0 if min_entry_raw > 1.0 else min_entry_raw)
         if conf_res.confidence < min_entry_conf:
             await self._emit_funnel_log(

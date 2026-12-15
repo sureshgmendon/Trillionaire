@@ -157,8 +157,8 @@ class Settings(BaseSettings):
         description="Dedicated concurrent open slots for isolated NIFTY50_SCALP strategy",
     )
     min_entry_confidence: float = Field(
-        default=0.50,
-        description="Minimum signal conviction fraction (0.50 = 50%) required before opening a new trade",
+        default=0.60,
+        description="Minimum signal conviction fraction (0.60 = 60%) required before opening a new trade",
     )
     high_confidence_threshold: float = Field(
         default=0.80,

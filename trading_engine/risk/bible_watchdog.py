@@ -39,7 +39,7 @@ def _norm_conf(val: Optional[float], default: float) -> float:
 
 
 MASTER_26_RULES: List[Dict[str, str]] = [
-    {"rule_id": "R1_MIN_ENTRY_CONFIDENCE", "code": "M01 / R1", "category": "Base Bible", "title": "Minimum Entry Confidence >= 50%", "description": "No new entry signal or order may fire below 50% 5-factor conviction."},
+    {"rule_id": "R1_MIN_ENTRY_CONFIDENCE", "code": "M01 / R1", "category": "Base Bible", "title": "Minimum Entry Confidence >= 60%", "description": "No new entry signal or order may fire below 60% 5-factor conviction (50% MTF base + >=10% extra confirmation)."},
     {"rule_id": "R2_HIGH_CONFIDENCE_PROTECTION", "code": "M02 / R2", "category": "Base Bible", "title": "80%+ High-Confidence Exit Exemption", "description": "Positions >= 80% skip PROFIT_LOCK, EARLY_TREND_EXIT, and +1R partial booking."},
     {"rule_id": "R3_PRICE_BOUNDS", "code": "M03 / R3", "category": "Base Bible", "title": "Stock Price Bounds (₹750–₹1,00,000)", "description": "Active universe and entries stay cleanly inside configured min/max stock LTP bounds."},
     {"rule_id": "R4_DAILY_TRADE_CAPACITY", "code": "M04 / R4", "category": "Base Bible", "title": "Daily Trade & Slot Capacity", "description": "Daily trade cap >= 15 (or 0 unlimited) and max open slots >= 5."},
@@ -153,7 +153,7 @@ class BibleWatchdog:
         """Audits an Order against Base Bible & Master Freeze rules (R1, R2, R3, M07)."""
         found: List[Dict[str, Any]] = []
         sym = order.tradingsymbol
-        min_conf = max(0.50, _norm_conf(getattr(settings, "min_entry_confidence", 0.50), 0.50))
+        min_conf = max(0.50, _norm_conf(getattr(settings, "min_entry_confidence", 0.60), 0.60))
         high_conf = _norm_conf(getattr(settings, "high_confidence_threshold", 0.80), 0.80)
         min_price = float(
             getattr(settings, "effective_min_stock_price", getattr(settings, "min_trade_price", 750.0))

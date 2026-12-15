@@ -68,7 +68,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
   const [maxDailyTrades, setMaxDailyTrades] = useState<string>("20");
   const [maxOpenPositions, setMaxOpenPositions] = useState<string>("5");
   const [maxPositionValueInr, setMaxPositionValueInr] = useState<string>("150000");
-  const [minEntryConfidencePct, setMinEntryConfidencePct] = useState<string>("50");
+  const [minEntryConfidencePct, setMinEntryConfidencePct] = useState<string>("60");
   const [highConfidenceThresholdPct, setHighConfidenceThresholdPct] = useState<string>("80");
   const [enforceTop20Watchlist, setEnforceTop20Watchlist] = useState(false);
   const [enableProfitLock, setEnableProfitLock] = useState(true);
@@ -133,7 +133,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           setMaxDailyTrades(String(data.max_daily_trades ?? 20));
           setMaxOpenPositions(String(data.max_open_positions ?? data.max_positions ?? 5));
           setMaxPositionValueInr(String(data.max_position_value_inr ?? data.max_single_trade_notional ?? 150000));
-          const minConf = data.min_entry_confidence ?? 0.5;
+          const minConf = data.min_entry_confidence ?? 0.6;
           setMinEntryConfidencePct(String(Math.round((minConf <= 1 ? minConf * 100 : minConf) * 10) / 10));
           const highConf = data.high_confidence_threshold ?? 0.8;
           setHighConfidenceThresholdPct(String(Math.round((highConf <= 1 ? highConf * 100 : highConf) * 10) / 10));
@@ -382,10 +382,10 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-x-0 bottom-0 top-[var(--top-bar-height,62px)] z-50 bg-black/80 backdrop-blur-md flex items-start sm:items-center justify-center p-4 pt-6 overflow-y-auto select-none">
-      <div className="bg-cockpit-card border border-cockpit-borderBright rounded-xl max-w-2xl w-full max-h-[calc(100vh-var(--top-bar-height,62px)-2.5rem)] flex flex-col shadow-2xl shadow-cockpit-blue/10 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-x-0 bottom-0 top-[var(--top-bar-height,62px)] z-[55] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm select-none">
+      <div className="bg-cockpit-card border border-cockpit-borderBright rounded-xl w-full max-w-6xl h-[86vh] max-h-[86vh] flex flex-col shadow-2xl shadow-cockpit-blue/10 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
-        <div className="h-14 px-6 border-b border-cockpit-border flex items-center justify-between bg-cockpit-surface/80">
+        <div className="h-14 shrink-0 px-6 border-b border-cockpit-border flex items-center justify-between bg-cockpit-surface/80">
           <div className="flex items-center space-x-2.5">
             <div className="h-8 w-8 rounded-lg bg-cockpit-blue/10 border border-cockpit-blue/30 flex items-center justify-center">
               <Sliders className="h-4 w-4 text-cockpit-blue" />
@@ -404,7 +404,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex flex-wrap border-b border-cockpit-border bg-cockpit-surface/40 px-6">
+        <div className="shrink-0 flex flex-wrap border-b border-cockpit-border bg-cockpit-surface/40 px-6">
           <button
             onClick={() => setActiveTab("execution")}
             className={`py-2.5 px-4 text-xs font-medium border-b-2 transition flex items-center space-x-1.5 ${
@@ -461,7 +461,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
         </div>
 
         {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs font-mono">
+        <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-5 text-xs font-mono">
           {loading ? (
             <div className="h-64 flex flex-col items-center justify-center space-y-3 text-cockpit-muted">
               <RefreshCw className="h-6 w-6 animate-spin text-cockpit-blue" />
@@ -768,7 +768,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
                           Minimum Entry Confidence (%)
                         </label>
                         <p className="text-[10px] text-slate-400 font-sans mb-2">
-                          Blocks new trades scoring below this % (default 50%).
+                          Blocks new trades scoring below this % (default 60%).
                         </p>
                         <input
                           type="number"
@@ -1519,7 +1519,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
         </div>
 
         {/* Footer Actions */}
-        <div className="min-h-16 px-6 py-2.5 border-t border-cockpit-border bg-cockpit-surface/80 flex flex-wrap items-center justify-between gap-2">
+        <div className="shrink-0 min-h-16 px-6 py-2.5 border-t border-cockpit-border bg-cockpit-surface/80 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center space-x-3">
             <div className="text-[11px] text-cockpit-muted flex items-center space-x-1.5">
               <Shield className="h-3.5 w-3.5 text-cockpit-blue" />

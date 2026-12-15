@@ -738,11 +738,35 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
     return Math.max(...reportItems.map((i) => Math.abs(i.pnl)), 1);
   }, [reportItems]);
 
+  const dedupedAuditRules = useMemo(() => {
+    const raw = ruleAuditData?.rules ?? [];
+    const byKey = new Map<string, (typeof raw)[number]>();
+    for (const r of raw) {
+      const k = r.rule_id || r.code;
+      byKey.set(k, r);
+    }
+    return Array.from(byKey.values());
+  }, [ruleAuditData]);
+
+  const dedupedAuditViolations = useMemo(() => {
+    const raw = ruleAuditData?.violations ?? [];
+    const seen = new Set<string>();
+    const out: typeof raw = [];
+    for (const v of raw) {
+      const key = `${v.timestamp_ist}|${v.rule_id}|${v.symbol}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(v);
+      }
+    }
+    return out;
+  }, [ruleAuditData]);
+
   return (
     <div
       className={
         isExpanded
-          ? "fixed inset-x-0 bottom-0 top-[var(--top-bar-height,62px)] z-50 bg-slate-950 flex flex-col p-4 select-none"
+          ? "fixed inset-x-0 bottom-0 top-[var(--top-bar-height,62px)] z-50 flex flex-col overflow-hidden bg-slate-950 p-4 select-none"
           : "h-full flex flex-col bg-cockpit-card rounded-xl border border-cockpit-border overflow-hidden select-none"
       }
     >
@@ -1647,7 +1671,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
       {/* TAB 4: RULE AUDIT (26 Master Rules Status + Chronological Violation Log) */}
       {activeTab === "RULE_AUDIT" && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          <div className="px-3 py-2 border-b border-cockpit-border bg-slate-950/80 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+          <div className="shrink-0 px-3 py-2 border-b border-cockpit-border bg-slate-950/80 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
             <div className="flex items-center space-x-2">
               <ShieldCheck
                 className={`h-4 w-4 ${
@@ -1681,7 +1705,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
             </button>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-auto p-2 space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-4">
             <table className="w-full text-left text-xs font-mono">
               <thead className="sticky top-0 z-10 bg-slate-950/95 backdrop-blur border-b border-cockpit-border text-[10px] text-cockpit-muted uppercase">
                 <tr>
@@ -1693,7 +1717,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-cockpit-border/40">
-                {(ruleAuditData?.rules ?? []).map((r) => (
+                {dedupedAuditRules.map((r) => (
                   <tr key={r.rule_id} className="hover:bg-cockpit-surface/50">
                     <td className="py-1.5 px-2 font-bold text-cyan-300 whitespace-nowrap">{r.code}</td>
                     <td className="py-1.5 px-2 text-slate-400 whitespace-nowrap">{r.category}</td>
@@ -1721,14 +1745,14 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
               </tbody>
             </table>
 
-            {(ruleAuditData?.violations?.length ?? 0) > 0 && (
+            {dedupedAuditViolations.length > 0 && (
               <div className="border border-rose-500/30 rounded-lg bg-rose-950/20 p-3 space-y-2">
                 <div className="flex items-center space-x-2 text-xs font-mono font-bold text-rose-300">
                   <AlertTriangle className="h-4 w-4" />
-                  <span>Chronological Rule-Break Log ({ruleAuditData?.violations.length})</span>
+                  <span>Chronological Rule-Break Log ({dedupedAuditViolations.length})</span>
                 </div>
                 <div className="space-y-1.5 text-[11px] font-mono">
-                  {ruleAuditData!.violations.map((v) => (
+                  {dedupedAuditViolations.map((v) => (
                     <div
                       key={v.id}
                       className="p-2 rounded bg-slate-950/70 border border-rose-500/20 flex flex-wrap items-center justify-between gap-2"
