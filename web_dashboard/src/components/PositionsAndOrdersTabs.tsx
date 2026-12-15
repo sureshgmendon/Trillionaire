@@ -324,7 +324,20 @@ const ConfidencePill: React.FC<{
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
-          {breakdown ? (
+          {breakdown && Array.isArray(breakdown.clues) && breakdown.clues.length > 0 ? (
+            <div className="space-y-1 text-[10px] max-h-56 overflow-y-auto pr-1">
+              {breakdown.clues.map((c) => (
+                <div key={c.id} className="flex justify-between gap-2">
+                  <span className={c.enabled ? "text-slate-300 truncate" : "text-slate-600 line-through truncate"}>
+                    {c.label}
+                  </span>
+                  <span className={c.awarded && c.awarded > 0 ? "text-emerald-300 font-semibold shrink-0" : "text-slate-500 shrink-0"}>
+                    +{c.awarded ?? 0}/{c.points}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : breakdown ? (
             <div className="space-y-1 text-[10px]">
               <div className="flex justify-between">
                 <span className="text-slate-400">Base (30m+1H MACD)</span>

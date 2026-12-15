@@ -53,6 +53,12 @@ def normalize_exit_reason(
     if not raw_reason:
         return "MANUAL_EXIT"
     upper = raw_reason.upper()
+    if "PAIR_TARGET" in upper:
+        return "PAIR_TARGET_HIT"
+    if "PAIR_SL" in upper:
+        return "PAIR_SL_HIT"
+    if "CONFIDENCE_STOP" in upper:
+        return "CONFIDENCE_STOP"
     if "PROFIT_LOCK" in upper:
         return "PROFIT_LOCK"
     if "PARTIAL" in upper:
@@ -111,10 +117,12 @@ class OrderManager:
         self.closed_trades: List[ClosedTrade] = []
         # Symbols currently pending exit order execution (to prevent duplicate exits)
         self._exiting_symbols: set[str] = set()
+        self._exiting_pairs: set[str] = set()
         # Atomic per-symbol duplicate entry locks, 30-min post-trade cooldown, & session direction locks
         self._symbol_locks: Dict[str, asyncio.Lock] = {}
         self._sector_entry_lock: asyncio.Lock = asyncio.Lock()
         self._pending_entry_symbols: set[str] = set()
+        self._pending_entry_pair_ids: Dict[str, Optional[str]] = {}
         self._last_loss_exit_at: Dict[str, datetime] = {}
         self._last_closed_exit_at: Dict[str, datetime] = {}
         self._session_traded_sides: Dict[Tuple[str, date], Side] = {}
@@ -179,6 +187,7 @@ class OrderManager:
         self,
         symbol: str,
         parent_index: Optional[str] = None,
+        pair_id: Optional[str] = None,
     ) -> Optional[str]:
         """Returns conflicting open/pending symbol in the same NSE sector if M09 (max 1/sector) would be violated."""
         if self._explicit_max_positions_per_sector is not None:
@@ -199,10 +208,16 @@ class OrderManager:
             s for s, p in self.open_positions.items() if abs(int(getattr(p, "quantity", 0) or 0)) > 0
         } | set(self._pending_entry_symbols)
 
-        matches = [
-            s for s in active_syms
-            if s != symbol and self._get_sector_for_symbol(s) == target_sec
-        ]
+        matches = []
+        for s in active_syms:
+            if s == symbol or self._get_sector_for_symbol(s) != target_sec:
+                continue
+            if pair_id:
+                open_pid = getattr(self.open_positions.get(s), "pair_id", None)
+                pend_pid = self._pending_entry_pair_ids.get(s)
+                if open_pid == pair_id or pend_pid == pair_id:
+                    continue
+            matches.append(s)
         if len(matches) >= max_sec:
             return matches[0]
         return None
@@ -527,7 +542,7 @@ class OrderManager:
                     )
                     return None
 
-                sector_conflict = self.has_active_sector_position(sym, signal.parent_index)
+                sector_conflict = self.has_active_sector_position(sym, signal.parent_index, pair_id=signal.pair_id)
                 if sector_conflict:
                     logger.warning(
                         f"[M09 SECTOR GUARD BLOCKED] Blocked {sym} ({signal.parent_index}): "
@@ -561,6 +576,7 @@ class OrderManager:
                         return None
 
                 self._pending_entry_symbols.add(sym)
+                self._pending_entry_pair_ids[sym] = signal.pair_id
             try:
                 # 1. Rate limiter check
                 self._check_rate_limit()
@@ -583,6 +599,7 @@ class OrderManager:
                     sl_price=signal.stop_loss,
                     target_price=signal.target_price,
                     strategy_name=signal.strategy_name,
+                    pair_id=signal.pair_id,
                     confidence=signal.confidence,
                     confidence_breakdown=conf_breakdown,
                     entry_confidence=signal.confidence,
@@ -658,6 +675,7 @@ class OrderManager:
             target_price=pos.target_price,
             is_exit=True,
             strategy_name=pos.strategy_name,
+            pair_id=pos.pair_id,
             confidence=pos.confidence,
             confidence_breakdown=pos.confidence_breakdown,
             parent_order_id=pos.entry_order_id,
@@ -682,6 +700,7 @@ class OrderManager:
             target_price=pos.target_price,
             is_exit=True,
             strategy_name=pos.strategy_name,
+            pair_id=pos.pair_id,
             confidence=pos.confidence,
             confidence_breakdown=pos.confidence_breakdown,
             parent_order_id=pos.entry_order_id,
@@ -972,6 +991,7 @@ class OrderManager:
             target_price=pos.target_price,
             is_exit=True,
             strategy_name=pos.strategy_name,
+            pair_id=pos.pair_id,
             confidence=pos.confidence,
             confidence_breakdown=pos.confidence_breakdown,
             parent_order_id=pos.entry_order_id,
@@ -994,6 +1014,18 @@ class OrderManager:
             executed_order = await self.broker.submit_order(exit_order)
             if executed_order is not None and getattr(executed_order, "exit_reason", None) is None:
                 executed_order.exit_reason = exit_code
+            if pos.pair_id and pos.pair_id not in self._exiting_pairs:
+                self._exiting_pairs.add(pos.pair_id)
+                try:
+                    paired_syms = [
+                        other_sym
+                        for other_sym, other_pos in list(self.open_positions.items())
+                        if other_sym != symbol and getattr(other_pos, "pair_id", None) == pos.pair_id
+                    ]
+                    for other_sym in paired_syms:
+                        await self.exit_position(other_sym, reason=reason, tick=None)
+                finally:
+                    self._exiting_pairs.discard(pos.pair_id)
             return executed_order
         except Exception as e:
             self._exiting_symbols.discard(symbol)
@@ -1125,6 +1157,7 @@ class OrderManager:
                     entry_time=entry_ts,
                     entry_order_id=order.order_id,
                     strategy_name=order.strategy_name or self._entry_strategies.get(sym),
+                    pair_id=order.pair_id,
                     confidence=order.confidence if order.confidence is not None else self._entry_confidence.get(sym),
                     confidence_breakdown=order.confidence_breakdown or self._entry_confidence_breakdown.get(sym),
                     entry_confidence=(
@@ -1239,6 +1272,7 @@ class OrderManager:
                         pnl_pct=pnl_pct,
                         exit_reason=norm_exit_reason,
                         strategy_name=resolved_strategy,
+                        pair_id=pos.pair_id or order.pair_id,
                         confidence=resolved_conf,
                         confidence_breakdown=resolved_breakdown,
                         entry_confidence=resolved_entry_conf,
@@ -1394,6 +1428,7 @@ class OrderManager:
             target_price=pos.target_price,
             is_exit=True,
             strategy_name=pos.strategy_name,
+            pair_id=pos.pair_id,
             confidence=pos.confidence,
             confidence_breakdown=pos.confidence_breakdown,
             parent_order_id=pos.entry_order_id,
@@ -1661,6 +1696,34 @@ class OrderManager:
             await self.bus.publish(
                 PositionUpdatedEvent(symbol=sym, position=pos, timestamp_ist=tick.timestamp_ist)
             )
+
+        # 1b. Combined Pair Trading Target / Stop-Loss Check (atomic closeout of both legs)
+        if pos.pair_id and sym not in self._exiting_symbols:
+            pair_legs = [
+                p for p in self.open_positions.values() if getattr(p, "pair_id", None) == pos.pair_id
+            ]
+            if len(pair_legs) >= 2:
+                combined_pnl = sum(
+                    (float(p.ltp) - float(p.average_entry_price)) * int(p.quantity) * (1.0 if p.side == Side.BUY else -1.0)
+                    for p in pair_legs
+                )
+                combined_notional = sum(float(p.average_entry_price) * int(p.quantity) for p in pair_legs)
+                if combined_notional > 0:
+                    from config.settings import settings as _cfg_settings
+                    pair_tp_pct = float(getattr(_cfg_settings, "pair_profit_target_pct", 1.5) or 1.5)
+                    pair_sl_pct = float(getattr(_cfg_settings, "pair_stop_loss_pct", 1.0) or 1.0)
+                    if combined_pnl >= combined_notional * (pair_tp_pct / 100.0):
+                        logger.info(
+                            f"[PAIR TARGET HIT] {pos.pair_id}: Combined PnL +Rs.{combined_pnl:.2f} >= {pair_tp_pct}%"
+                        )
+                        await self.exit_position(sym, reason="PAIR_TARGET_HIT", tick=tick)
+                        return
+                    if combined_pnl <= -combined_notional * (pair_sl_pct / 100.0):
+                        logger.warning(
+                            f"[PAIR SL HIT] {pos.pair_id}: Combined PnL Rs.{combined_pnl:.2f} <= -{pair_sl_pct}%"
+                        )
+                        await self.exit_position(sym, reason="PAIR_SL_HIT", tick=tick)
+                        return
 
         # 2. Check Hard Stop Loss Trigger
         hit_sl = (tick.ltp <= pos.stop_loss) if is_long else (tick.ltp >= pos.stop_loss)

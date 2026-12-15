@@ -153,3 +153,72 @@ def compute_trade_confidence(
         tier=tier,
         breakdown=breakdown,
     )
+
+
+def get_strategy_clue_configs(strategy_name: str) -> list[Dict[str, Any]]:
+    """Returns active customizable 10-clue confidence definitions for a strategy."""
+    key = str(strategy_name or "").strip().upper()
+    try:
+        from config.settings import settings as _cfg_settings
+        all_cfgs = getattr(_cfg_settings, "strategy_clue_configs", {}) or {}
+        if key in all_cfgs and isinstance(all_cfgs[key], list):
+            return [dict(c) for c in all_cfgs[key]]
+    except Exception:
+        pass
+    return []
+
+
+def compute_strategy_10clue_confidence(
+    strategy_name: str,
+    clue_checks: Dict[str, bool],
+    clue_configs: Optional[Sequence[Dict[str, Any]]] = None,
+) -> ConfidenceResult:
+    """
+    Computes customizable 10-clue conviction score (default 10 clues x 10 pts = 100 pts)
+    for PAIR_TRADING, TREND_MOMENTUM, MEAN_REVERSION, HIGH_RVOL_BREAKOUT, and MORNING_GAP_FILL.
+    NIFTY50_SCALP continues using compute_trade_confidence() unchanged.
+    """
+    clues = [dict(c) for c in clue_configs] if clue_configs is not None else get_strategy_clue_configs(strategy_name)
+    raw_score = 0
+    clue_details: list[Dict[str, Any]] = []
+    breakdown: Dict[str, Any] = {}
+
+    for clue in clues:
+        cid = str(clue.get("id") or "")
+        label = str(clue.get("label") or cid)
+        enabled = bool(clue.get("enabled", True))
+        pts = max(0, int(clue.get("points", 0) or 0))
+        passed = bool(clue_checks.get(cid, False)) if enabled else False
+        awarded = pts if (enabled and passed) else 0
+        raw_score += awarded
+        breakdown[cid] = awarded
+        clue_details.append(
+            {
+                "id": cid,
+                "label": label,
+                "enabled": enabled,
+                "points": pts,
+                "passed": passed,
+                "awarded": awarded,
+            }
+        )
+
+    total_pct = min(100, max(0, raw_score))
+    high_thresh_raw = 0.80
+    try:
+        from config.settings import settings as _cfg_settings
+        raw_t = float(getattr(_cfg_settings, "high_confidence_threshold", 0.80))
+        high_thresh_raw = raw_t / 100.0 if raw_t > 1.0 else raw_t
+    except Exception:
+        pass
+    high_thresh_pct = int(round(high_thresh_raw * 100))
+    tier = "HIGH" if total_pct >= high_thresh_pct else ("STD" if total_pct >= 50 else "WEAK")
+    breakdown["clues"] = clue_details
+    breakdown["total"] = total_pct
+    breakdown["tier"] = tier
+    return ConfidenceResult(
+        score_pct=total_pct,
+        confidence=round(total_pct / 100.0, 2),
+        tier=tier,
+        breakdown=breakdown,
+    )

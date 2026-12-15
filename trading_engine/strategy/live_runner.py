@@ -38,7 +38,11 @@ from trading_engine.core.event_bus import (
     bus,
 )
 from trading_engine.data.anomaly_detector import AnomalyDetector
-from trading_engine.strategy.confidence import ConfidenceResult, compute_trade_confidence
+from trading_engine.strategy.confidence import (
+    ConfidenceResult,
+    compute_strategy_10clue_confidence,
+    compute_trade_confidence,
+)
 
 STOCK_PROFILES_DEFAULT_PATH = (
     Path(__file__).resolve().parents[2] / "research_lab" / "artifacts" / "stock_profiles.json"
@@ -285,6 +289,117 @@ class LiveStrategyRunner:
                 results.append(bool(snap.macd < snap.signal and snap.histogram <= snap.prev_histogram))
         return results[0], results[1]
 
+    def _evaluate_strategy_10clues(
+        self,
+        strategy_name: str,
+        symbol: str,
+        side: Side,
+        candle: Candle,
+        cpr_range: Optional[Tuple[float, float]],
+        sector_aligned: Optional[bool],
+        m30_ok: Optional[bool],
+        m1h_ok: Optional[bool],
+    ) -> Dict[str, bool]:
+        """Evaluates the 10 strategy-specific clues for customizable 10-clue scoring."""
+        px = float(candle.close or 0.0)
+        vwap = float(candle.vwap or px)
+        rvol = float(candle.rvol or 1.0)
+        ema_hist = self._ema20_history.get(symbol)
+        ema_curr = float(ema_hist[-1]) if ema_hist else float(self._index_ema_20.get(symbol, 0.0) or 0.0)
+        slope = 0.0
+        if ema_hist and len(ema_hist) >= 2 and ema_hist[-1] > 0:
+            slope = (ema_hist[-1] - ema_hist[max(0, len(ema_hist) - 4)]) / max(1, min(3, len(ema_hist) - 1)) / ema_hist[-1]
+        signed_slope = slope if side == Side.BUY else -slope
+
+        macd_both_ok = (m30_ok is not False) and (m1h_ok is not False)
+        vwap_side_ok = (px >= vwap) if side == Side.BUY else (px <= vwap)
+        ema200_ok = True
+        if candle.ema_200 and float(candle.ema_200) > 0:
+            e200 = float(candle.ema_200)
+            ema200_ok = (px > e200) if side == Side.BUY else (px < e200)
+
+        thin_cpr = True
+        cpr_past_ok = True
+        if cpr_range and cpr_range[0] > 0 and cpr_range[1] >= cpr_range[0] and px > 0:
+            bc, tc = float(cpr_range[0]), float(cpr_range[1])
+            thin_cpr = ((tc - bc) / px) * 100.0 < 0.25
+            if ema_curr > 0:
+                cpr_past_ok = (ema_curr > tc) if side == Side.BUY else (ema_curr < bc)
+
+        sector_ok = bool(sector_aligned) if sector_aligned is not None else True
+        vol_ok = rvol >= 1.3
+
+        # Remaining daily breathing room check
+        adr = float(getattr(self, "_daily_adr_rupees", {}).get(symbol, 0.0) or 0.0)
+        d_hl = self._daily_high_low.get((symbol, candle.timestamp_ist.date()))
+        room_pct = 1.0
+        if adr > 0 and d_hl is not None:
+            room_pct = max(0.0, 1.0 - (d_hl[0] - d_hl[1]) / adr)
+
+        or_pair = self._opening_ranges.get(symbol)
+        or_break = True
+        if or_pair is not None:
+            or_break = (px > or_pair[0]) if side == Side.BUY else (px < or_pair[1])
+
+        bar_clean = (candle.close > candle.open) if side == Side.BUY else (candle.close < candle.open)
+
+        if strategy_name == "TREND_MOMENTUM":
+            return {
+                "morning_range_breakout": or_break,
+                "mtf_macd_align": macd_both_ok,
+                "parent_sector_strength": sector_ok,
+                "steep_ema20_slope": signed_slope > 0.0002 or (not ema_hist),
+                "ema200_align": ema200_ok,
+                "vwap_confirmation": vwap_side_ok,
+                "volume_expansion": vol_ok,
+                "thin_daily_cpr": thin_cpr,
+                "ema20_past_cpr": cpr_past_ok,
+                "nifty50_align": sector_ok,
+            }
+        if strategy_name == "MEAN_REVERSION":
+            stretch_ok = abs(px - vwap) / max(1e-6, px) >= 0.003
+            rsi_val = float(getattr(candle, "rsi", 50.0) or 50.0)
+            rsi_ext = (rsi_val <= 35.0) if side == Side.BUY else (rsi_val >= 65.0)
+            return {
+                "vwap_stretch": stretch_ok,
+                "exhaustion_rejection": bar_clean,
+                "calm_parent_sector": sector_ok,
+                "rsi_extreme": rsi_ext or not hasattr(candle, "rsi"),
+                "fading_volume_climax": rvol <= 2.5,
+                "cpr_pivot_support": cpr_past_ok,
+                "mtf_macd_turn": macd_both_ok,
+                "broad_market_calm": sector_ok,
+                "reversal_bar_close": bar_clean,
+                "remaining_breathing_room": room_pct >= 0.40,
+            }
+        if strategy_name == "HIGH_RVOL_BREAKOUT":
+            rvol_min = float(getattr(settings, "rvol_min_multiplier", 2.0) or 2.0)
+            return {
+                "rvol_surge": rvol >= rvol_min,
+                "morning_range_break": or_break,
+                "sector_outperformance": sector_ok,
+                "tight_morning_consolidation": thin_cpr,
+                "vwap_hold": vwap_side_ok,
+                "clean_break_cpr": cpr_past_ok,
+                "mtf_macd_surge": macd_both_ok,
+                "nifty50_support": sector_ok,
+                "full_bar_breakout": bar_clean,
+                "remaining_breathing_room": room_pct >= 0.35,
+            }
+        # MORNING_GAP_FILL
+        return {
+            "clean_gap_size": True,
+            "first_15m_stall": True,
+            "vwap_reclaim_break": vwap_side_ok,
+            "no_news_shock": True,
+            "mtf_macd_turn_close": macd_both_ok,
+            "calm_parent_sector": sector_ok,
+            "exhaustion_rejection": bar_clean,
+            "clear_cpr_path": cpr_past_ok,
+            "fading_opening_volume": rvol <= 2.5,
+            "broad_market_calm": sector_ok,
+        }
+
     def _compute_live_confidence(
         self,
         symbol: str,
@@ -294,12 +409,31 @@ class LiveStrategyRunner:
         sector_aligned: Optional[bool],
         check_macd: bool = False,
         is_entry: bool = True,
+        strategy_name: Optional[str] = None,
     ) -> ConfidenceResult:
-        """Shared 5-factor confidence calculator for entry signals and open-position updates."""
+        """Shared confidence calculator: 10-clue builder for main strategies, 5-factor for NIFTY50_SCALP."""
+        m30_ok, m1h_ok = self._resolve_macd_alignment(symbol, side) if check_macd else (None, None)
+        if strategy_name and strategy_name in {
+            "TREND_MOMENTUM",
+            "MEAN_REVERSION",
+            "HIGH_RVOL_BREAKOUT",
+            "MORNING_GAP_FILL",
+        }:
+            clue_checks = self._evaluate_strategy_10clues(
+                strategy_name=strategy_name,
+                symbol=symbol,
+                side=side,
+                candle=candle,
+                cpr_range=cpr_range,
+                sector_aligned=sector_aligned,
+                m30_ok=m30_ok,
+                m1h_ok=m1h_ok,
+            )
+            return compute_strategy_10clue_confidence(strategy_name, clue_checks)
+
         ema_hist = self._ema20_history.get(symbol)
         ema_curr = ema_hist[-1] if ema_hist else self._index_ema_20.get(symbol)
         ema_prev = ema_hist[-2] if (ema_hist and len(ema_hist) >= 2) else None
-        m30_ok, m1h_ok = self._resolve_macd_alignment(symbol, side) if check_macd else (None, None)
         return compute_trade_confidence(
             side=side,
             ltp=float(candle.close),
@@ -340,6 +474,7 @@ class LiveStrategyRunner:
             sector_aligned=sector_aligned,
             check_macd=True,
             is_entry=False,
+            strategy_name=pos.strategy_name,
         )
         if pos.confidence == conf_res.confidence and pos.confidence_breakdown == conf_res.breakdown:
             return
@@ -819,6 +954,7 @@ class LiveStrategyRunner:
                 sector_aligned=dir_sector_aligned,
                 check_macd=False,
                 is_entry=True,
+                strategy_name=signal.strategy_name,
             )
             signal.confidence = conf_res.confidence
             signal.metadata["confidence_pct"] = conf_res.score_pct

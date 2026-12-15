@@ -88,6 +88,23 @@ export interface SentinelTag {
   updated_at_ist: string;
 }
 
+export interface StrategyClueItem {
+  id: string;
+  label: string;
+  enabled: boolean;
+  points: number;
+  passed?: boolean;
+  awarded?: number;
+}
+
+export interface PairTradingPairConfig {
+  id: string;
+  sector: string;
+  sym_a: string;
+  sym_b: string;
+  enabled: boolean;
+}
+
 export interface ConfidenceBreakdown {
   base?: number;
   ema20_slope?: number;
@@ -95,6 +112,7 @@ export interface ConfidenceBreakdown {
   ema200_align?: number;
   cpr_width?: number;
   volume_sector?: number;
+  clues?: StrategyClueItem[];
   total?: number;
   tier?: string;
 }
@@ -109,6 +127,7 @@ export interface Signal {
   target_price: number;
   confidence: number;
   strategy_name: string;
+  pair_id?: string | null;
   generated_at_ist: string;
   metadata?: Record<string, any>;
 }
@@ -356,6 +375,18 @@ export interface RuntimeSettings {
   enable_nifty50_scalp?: boolean;
   enable_early_trend_exit?: boolean;
   entry_start_time_ist?: string;
+  enable_pair_trading_strategy?: boolean;
+  pair_max_open_pairs?: number;
+  pair_gap_trigger_std?: number;
+  pair_profit_target_pct?: number;
+  pair_stop_loss_pct?: number;
+  pair_trading_pairs?: PairTradingPairConfig[];
+  trend_min_adx?: number;
+  mean_reversion_vwap_std?: number;
+  rvol_min_multiplier?: number;
+  gap_fill_min_pct?: number;
+  gap_fill_max_pct?: number;
+  strategy_clue_configs?: Record<string, StrategyClueItem[]>;
   whatsapp_phone?: string;
   whatsapp_provider?: string;
   has_whatsapp_key?: boolean;
@@ -412,6 +443,18 @@ export interface UpdateSettingsPayload {
   enable_nifty50_scalp?: boolean;
   enable_early_trend_exit?: boolean;
   entry_start_time_ist?: string;
+  enable_pair_trading_strategy?: boolean;
+  pair_max_open_pairs?: number;
+  pair_gap_trigger_std?: number;
+  pair_profit_target_pct?: number;
+  pair_stop_loss_pct?: number;
+  pair_trading_pairs?: PairTradingPairConfig[];
+  trend_min_adx?: number;
+  mean_reversion_vwap_std?: number;
+  rvol_min_multiplier?: number;
+  gap_fill_min_pct?: number;
+  gap_fill_max_pct?: number;
+  strategy_clue_configs?: Record<string, StrategyClueItem[]>;
   whatsapp_phone?: string;
   whatsapp_provider?: string;
   whatsapp_api_key?: string;

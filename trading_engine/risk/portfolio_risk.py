@@ -371,13 +371,32 @@ class PortfolioRiskGatekeeper:
                 )
                 return 0
 
-        # 3. Maximum Open Positions Constraint (Isolated 1-slot bucket for NIFTY50_SCALP vs 3-slot main M5 bucket)
+        # 3. Maximum Open Positions Constraint (Isolated scalp bucket vs main bucket; 1 pair = 1 slot)
         scalp_positions = {
             s: p for s, p in self.open_positions.items() if p.strategy_name == "NIFTY50_SCALP"
         }
         main_positions = {
             s: p for s, p in self.open_positions.items() if p.strategy_name != "NIFTY50_SCALP"
         }
+
+        def _count_effective_slots(positions: Dict[str, Position]) -> int:
+            seen_pairs = set()
+            slots = 0
+            for p in positions.values():
+                pid = getattr(p, "pair_id", None)
+                if pid:
+                    if pid not in seen_pairs:
+                        seen_pairs.add(pid)
+                        slots += 1
+                else:
+                    slots += 1
+            return slots
+
+        sig_pair_id = getattr(signal, "pair_id", None)
+        open_pair_ids = {
+            getattr(p, "pair_id", None) for p in main_positions.values() if getattr(p, "pair_id", None)
+        }
+        is_second_pair_leg = bool(sig_pair_id and sig_pair_id in open_pair_ids)
 
         if is_scalp:
             if signal.tradingsymbol not in scalp_positions and len(scalp_positions) >= self.max_scalp_positions:
@@ -386,11 +405,19 @@ class PortfolioRiskGatekeeper:
                 )
                 return 0
         else:
-            if signal.tradingsymbol not in self.open_positions and len(main_positions) >= self.max_open_positions:
+            effective_main_slots = _count_effective_slots(main_positions)
+            if signal.tradingsymbol not in self.open_positions and not is_second_pair_leg and effective_main_slots >= self.max_open_positions:
                 logger.warning(
                     f"[RISK REJECTED] Cannot size {signal.tradingsymbol}: Max positions ({self.max_open_positions}) reached"
                 )
                 return 0
+            if signal.strategy_name == "PAIR_TRADING" and not is_second_pair_leg:
+                max_pairs = int(getattr(settings, "pair_max_open_pairs", 2) or 2)
+                if len(open_pair_ids) >= max_pairs:
+                    logger.warning(
+                        f"[PAIR RISK REJECTED] Cannot size {signal.tradingsymbol}: Max open pairs ({len(open_pair_ids)}/{max_pairs}) reached"
+                    )
+                    return 0
 
         # Strict 1-position-per-symbol lock across all strategies
         if signal.tradingsymbol in self.open_positions:
@@ -399,15 +426,16 @@ class PortfolioRiskGatekeeper:
             )
             return 0
 
-        # 3a-bis. Max 1 Open Position Per Sector Guard (prevents correlated sector overexposure)
+        # 3a-bis. Max 1 Open Position Per Sector Guard (prevents correlated sector overexposure; paired legs share 1 slot)
         if signal.parent_index and signal.tradingsymbol.upper() not in self._symbol_sector_map:
             self._symbol_sector_map[signal.tradingsymbol.upper()] = str(signal.parent_index).strip().upper()
         if self.max_positions_per_sector > 0:
             sig_sector = self.get_sector_for_symbol(signal.tradingsymbol, signal.parent_index)
             if sig_sector:
                 same_sector_open = [
-                    sym for sym in self.open_positions
+                    sym for sym, pos_obj in self.open_positions.items()
                     if self.get_sector_for_symbol(sym) == sig_sector
+                    and not (sig_pair_id and getattr(pos_obj, "pair_id", None) == sig_pair_id)
                 ]
                 if len(same_sector_open) >= self.max_positions_per_sector:
                     logger.warning(
@@ -417,11 +445,12 @@ class PortfolioRiskGatekeeper:
                     )
                     return 0
 
-        # 3b. Daily Overtrading Cap (default max_daily_trades = 6 across all strategies)
-        total_trades_today = len(self.open_positions) + self.completed_trades_count
+        # 3b. Daily Overtrading Cap (default max_daily_trades = 20 across all strategies)
+        total_trades_today = _count_effective_slots(self.open_positions) + self.completed_trades_count
         if (
             self.max_daily_trades > 0
             and signal.tradingsymbol not in self.open_positions
+            and not is_second_pair_leg
             and total_trades_today >= self.max_daily_trades
         ):
             logger.warning(
@@ -443,10 +472,11 @@ class PortfolioRiskGatekeeper:
             (signal.side == Side.BUY and signal.target_price <= signal.entry_price)
             or (signal.side == Side.SELL and signal.target_price >= signal.entry_price)
         )
-        if wrong_side_tp or reward_per_share < (risk_per_share * 1.75 - 1e-6):
+        min_rr_req = 1.0 if signal.strategy_name == "PAIR_TRADING" else 1.75
+        if wrong_side_tp or reward_per_share < (risk_per_share * min_rr_req - 1e-6):
             logger.warning(
                 f"[EXPECTANCY GATE REJECTED] Cannot size {signal.tradingsymbol}: "
-                f"TP distance Rs.{reward_per_share:.2f} < 1.75x SL distance Rs.{risk_per_share:.2f}"
+                f"TP distance Rs.{reward_per_share:.2f} < {min_rr_req}x SL distance Rs.{risk_per_share:.2f}"
             )
             return 0
 
@@ -454,6 +484,7 @@ class PortfolioRiskGatekeeper:
         hc_thresh = hc_raw / 100.0 if hc_raw > 1.0 else hc_raw
         sig_conf = float(signal.confidence or 0.0)
         conf_mult = 1.5 if sig_conf >= hc_thresh else 1.0
+        pair_leg_mult = 0.5 if (signal.strategy_name == "PAIR_TRADING" or sig_pair_id) else 1.0
 
         ladder_mult = 0.5 if self.bonus_half_size_active else 1.0
         if is_scalp:
@@ -467,7 +498,7 @@ class PortfolioRiskGatekeeper:
                 else (self.risk_per_trade_pct / 100.0)
             )
             capital_at_risk = (
-                self.allocated_capital * risk_fraction * sentinel_multiplier * ladder_mult * conf_mult
+                self.allocated_capital * risk_fraction * sentinel_multiplier * ladder_mult * conf_mult * pair_leg_mult
             )
         target_shares = int(capital_at_risk // risk_per_share)
         if target_shares <= 0:
@@ -491,7 +522,7 @@ class PortfolioRiskGatekeeper:
             current_exposure = sum(pos.quantity * pos.ltp for pos in bucket_positions.values())
             available_exposure = max(0.0, max_allowed_exposure - current_exposure)
 
-        available_exposure = min(available_exposure, self.max_single_trade_notional * ladder_mult * conf_mult)
+        available_exposure = min(available_exposure, self.max_single_trade_notional * ladder_mult * conf_mult * pair_leg_mult)
 
         if available_exposure <= 0.0:
             logger.warning(

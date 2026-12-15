@@ -138,6 +138,18 @@ class UpdateSettingsRequest(BaseModel):
     enable_nifty50_scalp: Optional[bool] = Field(default=None, description="Enable Parallel NIFTY 50 Quick Scalp (M1 VWAP Pullback)")
     enable_early_trend_exit: Optional[bool] = Field(default=None, description="Exit open position early on M5 close if stock crosses back across VWAP and parent sector flips against position")
     entry_start_time_ist: Optional[str] = Field(default=None, description="Opening bell entry start time in IST ('09:25' or '09:30')")
+    enable_pair_trading_strategy: Optional[bool] = Field(default=None, description="Enable PAIR_TRADING strategy")
+    pair_max_open_pairs: Optional[int] = Field(default=None, ge=1, le=20, description="Max concurrent open twin pairs")
+    pair_gap_trigger_std: Optional[float] = Field(default=None, gt=0, le=10.0, description="Gap stretch std-dev trigger")
+    pair_profit_target_pct: Optional[float] = Field(default=None, gt=0, le=20.0, description="Combined pair target %")
+    pair_stop_loss_pct: Optional[float] = Field(default=None, gt=0, le=20.0, description="Combined pair stop-loss %")
+    pair_trading_pairs: Optional[List[Dict[str, Any]]] = Field(default=None, description="Sector-grouped twin pairs watchlist")
+    trend_min_adx: Optional[float] = Field(default=None, ge=0, le=100.0, description="Minimum ADX for TREND_MOMENTUM")
+    mean_reversion_vwap_std: Optional[float] = Field(default=None, gt=0, le=10.0, description="Minimum VWAP std stretch for MEAN_REVERSION")
+    rvol_min_multiplier: Optional[float] = Field(default=None, gt=0, le=20.0, description="Minimum RVOL for HIGH_RVOL_BREAKOUT")
+    gap_fill_min_pct: Optional[float] = Field(default=None, gt=0, le=20.0, description="Min gap % for MORNING_GAP_FILL")
+    gap_fill_max_pct: Optional[float] = Field(default=None, gt=0, le=20.0, description="Max gap % for MORNING_GAP_FILL")
+    strategy_clue_configs: Optional[Dict[str, List[Dict[str, Any]]]] = Field(default=None, description="Customizable 10-clue confidence definitions per strategy")
 
 
 class PushTokenRequest(BaseModel):
@@ -230,6 +242,18 @@ async def get_runtime_settings(engine: TrillionaireEngine = Depends(get_engine))
         "enable_nifty50_scalp": bool(getattr(settings, "enable_nifty50_scalp", True)),
         "enable_early_trend_exit": bool(getattr(settings, "enable_early_trend_exit", False)),
         "entry_start_time_ist": str(getattr(settings, "entry_start_time_ist", "09:25")),
+        "enable_pair_trading_strategy": bool(getattr(settings, "enable_pair_trading_strategy", True)),
+        "pair_max_open_pairs": int(getattr(settings, "pair_max_open_pairs", 2)),
+        "pair_gap_trigger_std": float(getattr(settings, "pair_gap_trigger_std", 1.2)),
+        "pair_profit_target_pct": float(getattr(settings, "pair_profit_target_pct", 1.5)),
+        "pair_stop_loss_pct": float(getattr(settings, "pair_stop_loss_pct", 1.0)),
+        "pair_trading_pairs": list(getattr(settings, "pair_trading_pairs", []) or []),
+        "trend_min_adx": float(getattr(settings, "trend_min_adx", 20.0)),
+        "mean_reversion_vwap_std": float(getattr(settings, "mean_reversion_vwap_std", 1.5)),
+        "rvol_min_multiplier": float(getattr(settings, "rvol_min_multiplier", 2.0)),
+        "gap_fill_min_pct": float(getattr(settings, "gap_fill_min_pct", 1.0)),
+        "gap_fill_max_pct": float(getattr(settings, "gap_fill_max_pct", 2.5)),
+        "strategy_clue_configs": dict(getattr(settings, "strategy_clue_configs", {}) or {}),
         "engine_running": engine.is_running,
         "engine_booted": engine.is_booted,
         "timestamp_ist": datetime.now(IST_TZ).isoformat(),

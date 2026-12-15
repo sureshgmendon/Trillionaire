@@ -30,6 +30,7 @@ import {
   UpdateSettingsPayload,
 } from "@/types/telemetry";
 import { getApiBaseUrl } from "@/hooks/useTrillionaireStream";
+import { StrategySettingsModal } from "@/components/StrategySettingsModal";
 
 interface SettingsControlModalProps {
   isOpen: boolean;
@@ -99,6 +100,7 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
 
   const [activeTab, setActiveTab] = useState<"execution" | "rules" | "broker" | "alerts">(initialTab || "execution");
   const [confirmLiveMode, setConfirmLiveMode] = useState(false);
+  const [strategyModalOpen, setStrategyModalOpen] = useState(false);
 
   const apiUrl = getApiBaseUrl();
   const adminKey = process.env.NEXT_PUBLIC_ADMIN_KEY || "trillionaire-local-admin-123";
@@ -395,12 +397,22 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
               <p className="text-[11px] text-cockpit-muted">Runtime Mode, Sizing Tier & Broker Secrets</p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-cockpit-muted hover:text-white hover:bg-cockpit-hover transition"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center space-x-2">
+            <button
+              type="button"
+              onClick={() => setStrategyModalOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-bold flex items-center space-x-1.5 transition"
+            >
+              <Sliders className="h-3.5 w-3.5" />
+              <span>Strategy Settings</span>
+            </button>
+            <button
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-cockpit-muted hover:text-white hover:bg-cockpit-hover transition"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         {/* Tab Navigation */}
@@ -1561,6 +1573,11 @@ export const SettingsControlModal: React.FC<SettingsControlModalProps> = ({
           </div>
         </div>
       </div>
+      <StrategySettingsModal
+        isOpen={strategyModalOpen}
+        onClose={() => setStrategyModalOpen(false)}
+        onSettingsSaved={onSettingsSaved}
+      />
     </div>
   );
 };

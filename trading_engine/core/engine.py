@@ -46,6 +46,7 @@ from trading_engine.execution.paper_broker import PaperBroker
 from trading_engine.risk.portfolio_risk import PortfolioRiskGatekeeper
 from trading_engine.strategy.live_runner import LiveStrategyRunner
 from trading_engine.strategy.nifty50_scalper import Nifty50Scalper
+from trading_engine.strategy.pair_trader import PairTradingRunner
 
 
 class TrillionaireEngine:
@@ -61,6 +62,7 @@ class TrillionaireEngine:
         sentinel_orchestrator: Optional[SentinelOrchestrator] = None,
         strategy_runner: Optional[LiveStrategyRunner] = None,
         nifty50_scalper: Optional[Nifty50Scalper] = None,
+        pair_trader: Optional[PairTradingRunner] = None,
         risk_gatekeeper: Optional[PortfolioRiskGatekeeper] = None,
         order_manager: Optional[OrderManager] = None,
         broker: Optional[Any] = None,
@@ -101,6 +103,15 @@ class TrillionaireEngine:
             CandleCloseEvent, []
         ):
             self.bus.subscribe(CandleCloseEvent, self.nifty50_scalper.on_candle_close)
+        self.pair_trader = pair_trader or PairTradingRunner(
+            event_bus=self.bus,
+            strategy_runner=self.strategy_runner,
+            candle_aggregator=self.candle_aggregator,
+        )
+        if hasattr(self.bus, "subscribe") and self.pair_trader.on_candle_close not in self.bus._subscribers.get(
+            CandleCloseEvent, []
+        ):
+            self.bus.subscribe(CandleCloseEvent, self.pair_trader.on_candle_close)
 
         # 4. Portfolio Risk Gatekeeper & 24/7 Base Bible Watchdog
         self.risk_gatekeeper = risk_gatekeeper or PortfolioRiskGatekeeper(
@@ -166,6 +177,10 @@ class TrillionaireEngine:
             self.strategy_runner.order_manager = self.order_manager
         if hasattr(self.nifty50_scalper, "open_positions"):
             self.nifty50_scalper.open_positions = self.order_manager.open_positions
+        if hasattr(self.pair_trader, "open_positions"):
+            self.pair_trader.open_positions = self.order_manager.open_positions
+        if hasattr(self.pair_trader, "order_manager"):
+            self.pair_trader.order_manager = self.order_manager
         if getattr(self.order_manager, "candle_aggregator", None) is None:
             self.order_manager.candle_aggregator = self.candle_aggregator
         if getattr(self.order_manager, "on_trade_closed", None) is None and hasattr(self.nifty50_scalper, "record_closed_trade"):
@@ -358,9 +373,17 @@ class TrillionaireEngine:
                 logger.info(
                     f"[ENGINE ROUTING] Routing signal {signal.signal_id} -> {sym} {signal.side.value} x {quantity} shares"
                 )
-                await self.order_manager.submit_signal_order(signal=signal, quantity=quantity)
+                placed = await self.order_manager.submit_signal_order(signal=signal, quantity=quantity)
+                if placed is None and getattr(signal, "pair_id", None):
+                    for open_sym, open_pos in list(self.order_manager.open_positions.items()):
+                        if getattr(open_pos, "pair_id", None) == signal.pair_id:
+                            await self.order_manager.exit_position(open_sym, reason="PAIR_LEG_REJECTED")
             else:
                 logger.info(f"[ENGINE ROUTING] Signal {signal.signal_id} on {sym} rejected by risk sizing (Qty=0)")
+                if getattr(signal, "pair_id", None):
+                    for open_sym, open_pos in list(self.order_manager.open_positions.items()):
+                        if getattr(open_pos, "pair_id", None) == signal.pair_id:
+                            await self.order_manager.exit_position(open_sym, reason="PAIR_LEG_REJECTED")
 
     def _resolve_subscribed_tokens(self) -> list[int]:
         """
@@ -519,6 +542,8 @@ class TrillionaireEngine:
             self.strategy_runner.is_paused = True
         if hasattr(self, "nifty50_scalper") and hasattr(self.nifty50_scalper, "is_paused"):
             self.nifty50_scalper.is_paused = True
+        if hasattr(self, "pair_trader") and hasattr(self.pair_trader, "is_paused"):
+            self.pair_trader.is_paused = True
         logger.warning("[ENGINE CONTROL] Trading execution PAUSED. Feeder & Ticker remain streaming.")
         return {"status": "paused", "trading_paused": True}
 
@@ -529,6 +554,8 @@ class TrillionaireEngine:
             self.strategy_runner.is_paused = False
         if hasattr(self, "nifty50_scalper") and hasattr(self.nifty50_scalper, "is_paused"):
             self.nifty50_scalper.is_paused = False
+        if hasattr(self, "pair_trader") and hasattr(self.pair_trader, "is_paused"):
+            self.pair_trader.is_paused = False
         logger.info("[ENGINE CONTROL] Trading execution RESUMED.")
         return {"status": "resumed", "trading_paused": False}
 
@@ -1010,6 +1037,8 @@ class TrillionaireEngine:
                     self.strategy_runner.seed_daily_adr(sym, float(metrics["adr_rupees"]))
                 if hasattr(self.nifty50_scalper, "seed_daily_adr"):
                     self.nifty50_scalper.seed_daily_adr(sym, float(metrics["adr_rupees"]))
+                if hasattr(self, "pair_trader") and hasattr(self.pair_trader, "seed_daily_adr"):
+                    self.pair_trader.seed_daily_adr(sym, float(metrics["adr_rupees"]))
 
             cpr_map = self.candle_aggregator.get_daily_cpr(sym) if hasattr(self.candle_aggregator, "get_daily_cpr") else None
             cpr_pair: Optional[tuple[float, float]] = None

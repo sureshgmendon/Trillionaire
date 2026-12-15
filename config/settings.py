@@ -193,6 +193,134 @@ class Settings(BaseSettings):
         description="Exit open positions early on M5 close if stock crosses back across VWAP and parent sector flips against position",
     )
 
+    # Pair Trading (PAIR_TRADING) & Strategy-Specific Settings + Customizable 10-Clue Confidence Builders
+    enable_pair_trading_strategy: bool = Field(
+        default=True,
+        description="Enable PAIR_TRADING (Market-Neutral Same-Sector Twin Pair Mean Reversion) strategy",
+    )
+    pair_max_open_pairs: int = Field(
+        default=2,
+        description="Maximum concurrent open twin pairs for PAIR_TRADING (1 pair = 1 slot)",
+    )
+    pair_gap_trigger_std: float = Field(
+        default=1.2,
+        description="Normalized spread std-dev stretch threshold to trigger PAIR_TRADING entry",
+    )
+    pair_profit_target_pct: float = Field(
+        default=1.5,
+        description="Combined profit target percentage on pair notional for PAIR_TRADING",
+    )
+    pair_stop_loss_pct: float = Field(
+        default=1.0,
+        description="Combined stop-loss percentage on pair notional for PAIR_TRADING",
+    )
+    pair_trading_pairs: List[Dict[str, Any]] = Field(
+        default_factory=lambda: [
+            {"id": "HDFCBANK_ICICIBANK", "sector": "Banking & Finance", "sym_a": "HDFCBANK", "sym_b": "ICICIBANK", "enabled": True},
+            {"id": "AXISBANK_SBIN", "sector": "Banking & Finance", "sym_a": "AXISBANK", "sym_b": "SBIN", "enabled": True},
+            {"id": "KOTAKBANK_AUBANK", "sector": "Banking & Finance", "sym_a": "KOTAKBANK", "sym_b": "AUBANK", "enabled": True},
+            {"id": "BAJFINANCE_BAJAJFINSV", "sector": "Banking & Finance", "sym_a": "BAJFINANCE", "sym_b": "BAJAJFINSV", "enabled": True},
+            {"id": "TCS_INFY", "sector": "IT Services", "sym_a": "TCS", "sym_b": "INFY", "enabled": True},
+            {"id": "HCLTECH_WIPRO", "sector": "IT Services", "sym_a": "HCLTECH", "sym_b": "WIPRO", "enabled": True},
+            {"id": "COFORGE_MPHASIS", "sector": "IT Services", "sym_a": "COFORGE", "sym_b": "MPHASIS", "enabled": True},
+            {"id": "LTM_LTTS", "sector": "IT Services", "sym_a": "LTM", "sym_b": "LTTS", "enabled": True},
+            {"id": "SUNPHARMA_CIPLA", "sector": "Pharma & Healthcare", "sym_a": "SUNPHARMA", "sym_b": "CIPLA", "enabled": True},
+            {"id": "DRREDDY_LUPIN", "sector": "Pharma & Healthcare", "sym_a": "DRREDDY", "sym_b": "LUPIN", "enabled": True},
+            {"id": "AUROPHARMA_ZYDUSLIFE", "sector": "Pharma & Healthcare", "sym_a": "AUROPHARMA", "sym_b": "ZYDUSLIFE", "enabled": True},
+            {"id": "TORNTPHARM_ALKEM", "sector": "Pharma & Healthcare", "sym_a": "TORNTPHARM", "sym_b": "ALKEM", "enabled": True},
+            {"id": "MM_MARUTI", "sector": "Auto, Metals & Energy", "sym_a": "M&M", "sym_b": "MARUTI", "enabled": True},
+            {"id": "HEROMOTOCO_TVSMOTOR", "sector": "Auto, Metals & Energy", "sym_a": "HEROMOTOCO", "sym_b": "TVSMOTOR", "enabled": True},
+            {"id": "JSWSTEEL_JINDALSTEL", "sector": "Auto, Metals & Energy", "sym_a": "JSWSTEEL", "sym_b": "JINDALSTEL", "enabled": True},
+            {"id": "RELIANCE_ONGC", "sector": "Auto, Metals & Energy", "sym_a": "RELIANCE", "sym_b": "ONGC", "enabled": True},
+        ],
+        description="Configured same-sector twin pairs for PAIR_TRADING",
+    )
+    trend_min_adx: float = Field(
+        default=20.0,
+        description="Minimum ADX threshold for TREND_MOMENTUM entries",
+    )
+    mean_reversion_vwap_std: float = Field(
+        default=1.5,
+        description="Minimum VWAP std-dev stretch for MEAN_REVERSION entries",
+    )
+    rvol_min_multiplier: float = Field(
+        default=2.0,
+        description="Minimum relative volume multiplier for HIGH_RVOL_BREAKOUT entries",
+    )
+    gap_fill_min_pct: float = Field(
+        default=1.0,
+        description="Minimum overnight gap percentage for MORNING_GAP_FILL entries",
+    )
+    gap_fill_max_pct: float = Field(
+        default=2.5,
+        description="Maximum overnight gap percentage for MORNING_GAP_FILL entries",
+    )
+    strategy_clue_configs: Dict[str, List[Dict[str, Any]]] = Field(
+        default_factory=lambda: {
+            "PAIR_TRADING": [
+                {"id": "gap_stretch_size", "label": "Gap Stretch Size (>= Trigger)", "enabled": True, "points": 10},
+                {"id": "twin_bond_strength", "label": "6-Month Twin Bond Strength", "enabled": True, "points": 10},
+                {"id": "snap_back_turn", "label": "5m Snap-Back Turn", "enabled": True, "points": 10},
+                {"id": "laggard_mtf_macd", "label": "Laggard 30m+1h MACD Alignment", "enabled": True, "points": 10},
+                {"id": "leader_exhaustion", "label": "Leader Exhaustion Check", "enabled": True, "points": 10},
+                {"id": "calm_parent_sector", "label": "Calm Parent Sector", "enabled": True, "points": 10},
+                {"id": "balanced_twin_volume", "label": "Balanced Volume on Both Twins", "enabled": True, "points": 10},
+                {"id": "laggard_cpr_ema20", "label": "Laggard CPR & EMA 20 Support", "enabled": True, "points": 10},
+                {"id": "active_window", "label": "Active Window 09:30-14:30 IST", "enabled": True, "points": 10},
+                {"id": "both_twins_adr", "label": "Both Twins Daily Range >= Rs.10", "enabled": True, "points": 10},
+            ],
+            "TREND_MOMENTUM": [
+                {"id": "morning_range_breakout", "label": "Morning Range Breakout", "enabled": True, "points": 10},
+                {"id": "mtf_macd_align", "label": "30m+1h MACD Alignment", "enabled": True, "points": 10},
+                {"id": "parent_sector_strength", "label": "Parent Sector Strength", "enabled": True, "points": 10},
+                {"id": "steep_ema20_slope", "label": "Steep EMA 20 Slope", "enabled": True, "points": 10},
+                {"id": "ema200_align", "label": "Above/Below EMA 200", "enabled": True, "points": 10},
+                {"id": "vwap_confirmation", "label": "VWAP Side Confirmation", "enabled": True, "points": 10},
+                {"id": "volume_expansion", "label": "Volume Expansion (>= 1.3x)", "enabled": True, "points": 10},
+                {"id": "thin_daily_cpr", "label": "Thin Daily CPR (< 0.25%)", "enabled": True, "points": 10},
+                {"id": "ema20_past_cpr", "label": "Clean EMA 20 Break Past CPR", "enabled": True, "points": 10},
+                {"id": "nifty50_align", "label": "Broad Nifty 50 Alignment", "enabled": True, "points": 10},
+            ],
+            "MEAN_REVERSION": [
+                {"id": "vwap_stretch", "label": "VWAP Stretch Distance (>= 1.5x)", "enabled": True, "points": 10},
+                {"id": "exhaustion_rejection", "label": "Exhaustion Candle Rejection", "enabled": True, "points": 10},
+                {"id": "calm_parent_sector", "label": "Calm Parent Sector", "enabled": True, "points": 10},
+                {"id": "rsi_extreme", "label": "RSI Extreme (< 30 / > 70)", "enabled": True, "points": 10},
+                {"id": "fading_volume_climax", "label": "Fading Volume Climax", "enabled": True, "points": 10},
+                {"id": "cpr_pivot_support", "label": "CPR Pivot Support/Ceiling", "enabled": True, "points": 10},
+                {"id": "mtf_macd_turn", "label": "30m+1h MACD Turning Back", "enabled": True, "points": 10},
+                {"id": "broad_market_calm", "label": "Broad Market Calmness", "enabled": True, "points": 10},
+                {"id": "reversal_bar_close", "label": "Clean Reversal Bar Close", "enabled": True, "points": 10},
+                {"id": "remaining_breathing_room", "label": "Remaining Daily Breathing Room (>= 40%)", "enabled": True, "points": 10},
+            ],
+            "HIGH_RVOL_BREAKOUT": [
+                {"id": "rvol_surge", "label": "Relative Volume Surge (>= 2.0x)", "enabled": True, "points": 10},
+                {"id": "morning_range_break", "label": "Morning Range Break", "enabled": True, "points": 10},
+                {"id": "sector_outperformance", "label": "Sector Outperformance (>= 0.4%)", "enabled": True, "points": 10},
+                {"id": "tight_morning_consolidation", "label": "Tight Morning Consolidation", "enabled": True, "points": 10},
+                {"id": "vwap_hold", "label": "VWAP Hold", "enabled": True, "points": 10},
+                {"id": "clean_break_cpr", "label": "Clean Break Past CPR", "enabled": True, "points": 10},
+                {"id": "mtf_macd_surge", "label": "30m+1h MACD Surge", "enabled": True, "points": 10},
+                {"id": "nifty50_support", "label": "Broad Nifty 50 Support", "enabled": True, "points": 10},
+                {"id": "full_bar_breakout", "label": "Clean Full-Bar Breakout Close", "enabled": True, "points": 10},
+                {"id": "remaining_breathing_room", "label": "Remaining Daily Breathing Room (>= 35%)", "enabled": True, "points": 10},
+            ],
+            "MORNING_GAP_FILL": [
+                {"id": "clean_gap_size", "label": "Clean Gap Size (1.0%-2.5%)", "enabled": True, "points": 10},
+                {"id": "first_15m_stall", "label": "First 15-Min Stall", "enabled": True, "points": 10},
+                {"id": "vwap_reclaim_break", "label": "VWAP Reclaim/Breakdown", "enabled": True, "points": 10},
+                {"id": "no_news_shock", "label": "No Major Earnings/News Shock", "enabled": True, "points": 10},
+                {"id": "mtf_macd_turn_close", "label": "30m+1h MACD Turning Toward Close", "enabled": True, "points": 10},
+                {"id": "calm_parent_sector", "label": "Calm Parent Sector", "enabled": True, "points": 10},
+                {"id": "exhaustion_rejection", "label": "Exhaustion Candle Rejection", "enabled": True, "points": 10},
+                {"id": "clear_cpr_path", "label": "Clear CPR Pivot Path", "enabled": True, "points": 10},
+                {"id": "fading_opening_volume", "label": "Fading Opening Volume", "enabled": True, "points": 10},
+                {"id": "broad_market_calm", "label": "Broad Market Calmness", "enabled": True, "points": 10},
+            ],
+        },
+        description="Customizable 10-clue confidence definitions per strategy (100 points total)",
+    )
+
     # Logging & Observability
     log_level: str = Field(default="INFO", description="Loguru logging level")
 
@@ -337,6 +465,17 @@ def _apply_runtime_dict_to_settings(data: Dict[str, Any]) -> None:
                 setattr(settings, field_name, int(float(raw_val)))
             except Exception:
                 pass
+        elif isinstance(current_val, (dict, list)):
+            if isinstance(raw_val, (dict, list)):
+                setattr(settings, field_name, raw_val)
+            elif isinstance(raw_val, str):
+                try:
+                    import json as _json
+                    parsed_json = _json.loads(raw_val)
+                    if isinstance(parsed_json, type(current_val)):
+                        setattr(settings, field_name, parsed_json)
+                except Exception:
+                    pass
         elif isinstance(current_val, str) or current_val is None:
             setattr(settings, field_name, str(raw_val))
 
@@ -422,6 +561,9 @@ def persist_env_updates(updates: Dict[str, Any], env_path: Optional[Path] = None
         key_upper = k.upper()
         if hasattr(v, "value"):
             str_val = str(v.value)
+        elif isinstance(v, (dict, list)):
+            import json as _json
+            str_val = _json.dumps(v)
         else:
             str_val = str(v)
         formatted_updates[key_upper] = str_val

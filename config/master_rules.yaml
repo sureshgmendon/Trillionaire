@@ -314,3 +314,23 @@ rules:
     enabled: true
     version: "2.0"
     updated_at: "2026-12-15"
+
+  - code: "M31"
+    rule_id: "M31_PAIR_TRADING_ATOMIC_LEGS"
+    legacy_code: null
+    category: "Execution & Discipline"
+    title: "Pair Trading Atomic Twin-Leg Execution"
+    description: "PAIR_TRADING opens equal-notional BUY/SELL legs sharing 1 slot and pair_id, closing both atomically together."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M32"
+    rule_id: "M32_CUSTOM_10CLUE_CONFIDENCE"
+    legacy_code: null
+    category: "Conviction & Sizing"
+    title: "Customizable 10-Clue Strategy Confidence"
+    description: "PAIR_TRADING, TREND_MOMENTUM, MEAN_REVERSION, HIGH_RVOL_BREAKOUT, and MORNING_GAP_FILL use editable 10-clue 100-pt confidence."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
