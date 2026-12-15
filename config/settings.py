@@ -573,19 +573,19 @@ def persist_env_updates(updates: Dict[str, Any], env_path: Optional[Path] = None
         with open(ROOT_DIR / ".env.example", "r", encoding="utf-8") as f:
             existing_lines = f.readlines()
 
-    # Map of UPPERCASE_KEY -> str_value
+    # Map of UPPERCASE_KEY -> str_value (skip structured/JSON/multiline values that break Docker Compose .env)
     formatted_updates: Dict[str, str] = {}
     for k, v in updates.items():
-        if v is None:
+        if v is None or isinstance(v, (dict, list)):
             continue
         key_upper = k.upper()
         if hasattr(v, "value"):
             str_val = str(v.value)
-        elif isinstance(v, (dict, list)):
-            import json as _json
-            str_val = _json.dumps(v)
         else:
             str_val = str(v)
+        stripped_val = str_val.strip()
+        if stripped_val.startswith(("[", "{")) or "\n" in str_val or "\r" in str_val:
+            continue
         formatted_updates[key_upper] = str_val
 
     updated_keys = set()

@@ -401,3 +401,29 @@ def test_market_session_windows():
     dt_post = datetime(2026, 11, 16, 15, 35, 0, tzinfo=IST_TZ)
     assert settings.is_entry_allowed(dt_post) is False
     assert settings.is_force_square_off_due(dt_post) is True
+
+
+def test_persist_env_updates_skips_structured_and_multiline_values(tmp_path):
+    """Structured dict/list/JSON/multiline values are skipped in .env so Docker Compose never breaks."""
+    from config.settings import persist_env_updates
+
+    env_file = tmp_path / ".env"
+    env_file.write_text('TRADING_MODE="PAPER"\n', encoding="utf-8")
+
+    persist_env_updates(
+        {
+            "pair_trading_pairs": [{"id": "A_B"}],
+            "strategy_clue_configs": {"PAIR_TRADING": []},
+            "json_str_val": '[{"a": 1}]',
+            "multiline_val": "line1\nline2",
+            "kite_user_id": "YXQ666",
+        },
+        env_path=env_file,
+    )
+
+    content = env_file.read_text(encoding="utf-8")
+    assert 'KITE_USER_ID="YXQ666"' in content
+    assert "PAIR_TRADING_PAIRS" not in content
+    assert "STRATEGY_CLUE_CONFIGS" not in content
+    assert "JSON_STR_VAL" not in content
+    assert "MULTILINE_VAL" not in content
