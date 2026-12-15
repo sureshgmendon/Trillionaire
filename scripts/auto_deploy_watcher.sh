@@ -159,12 +159,20 @@ check_and_deploy_once() {
   deployed_short="$(git rev-parse --short HEAD)"
   log_event "INFO" "Pulled commit ${deployed_short}; rebuilding and restarting production Docker containers..."
 
-  if sudo docker compose -f "${REPO_DIR}/${COMPOSE_FILE}" up -d --build && \
-     sudo docker restart "${NGINX_CONTAINER}"; then
-    fix_host_permissions
-    log_event "INFO" "AUTO-DEPLOY SUCCESS | Commit=${deployed_short} | Branch=main | Nginx=${NGINX_CONTAINER}"
+  local compose_out=""
+  if compose_out="$(sudo docker compose -f "${REPO_DIR}/${COMPOSE_FILE}" up -d --build 2>&1)"; then
+    if sudo docker restart "${NGINX_CONTAINER}"; then
+      fix_host_permissions
+      log_event "INFO" "AUTO-DEPLOY SUCCESS | Commit=${deployed_short} | Branch=main | Nginx=${NGINX_CONTAINER}"
+    else
+      log_event "ERROR" "AUTO-DEPLOY FAILED during nginx restart (${NGINX_CONTAINER}) | Target=${deployed_short}"
+      return 1
+    fi
   else
-    log_event "ERROR" "AUTO-DEPLOY FAILED during docker compose / nginx restart | Target=${deployed_short}"
+    log_event "ERROR" "AUTO-DEPLOY FAILED during docker compose up -d --build | Target=${deployed_short} (last 20 lines below):"
+    printf "%s\n" "$compose_out" | tail -n 20 | while IFS= read -r err_line; do
+      log_event "ERROR" "  ${err_line}"
+    done
     return 1
   fi
 }
