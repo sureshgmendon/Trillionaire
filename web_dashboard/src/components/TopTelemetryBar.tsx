@@ -68,7 +68,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   const [cutoffActive, setCutoffActive] = useState<boolean>(false);
   const [showConfirmFlatten, setShowConfirmFlatten] = useState(false);
   const [isFlattening, setIsFlattening] = useState(false);
-  const [deepLabOpen, setDeepLabOpen] = useState(false);
+  const [isDeepLabOpen, setIsDeepLabOpen] = useState(false);
   const [flattenToast, setFlattenToast] = useState<string | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
 
@@ -363,6 +363,15 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
                 SCALP: ON
               </span>
             )}
+            <button
+              type="button"
+              onClick={() => setIsDeepLabOpen(true)}
+              title="Open Single-Stock Deep Core AI Lab (5-Year Research & 10-Day Forecast)"
+              className="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-indigo-500/25 to-cyan-500/20 hover:from-indigo-500/40 hover:to-cyan-500/35 border border-cyan-400/50 text-cyan-200 hover:text-white transition flex items-center space-x-1.5 text-[11px] font-bold font-mono shrink-0 shadow-sm shadow-cyan-500/10"
+            >
+              <FlaskConical className="h-3 w-3 text-cyan-300" />
+              <span>Deep Stock Lab</span>
+            </button>
           </div>
 
           {/* Clickable Signal Funnel Counters -> Opens Trillionaire Evaluation Report Modal */}
@@ -540,16 +549,6 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             )}
 
             <button
-              type="button"
-              onClick={() => setDeepLabOpen(true)}
-              title="Open Single-Stock Deep Core AI Lab (5-Year Research & 10-Day Forecast)"
-              className="px-2.5 py-1.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/40 text-violet-200 hover:text-white transition flex items-center space-x-1.5 text-xs font-medium font-mono"
-            >
-              <FlaskConical className="h-3.5 w-3.5 text-violet-300" />
-              <span className="hidden lg:inline">Deep Stock Lab</span>
-            </button>
-
-            <button
               onClick={() => onOpenSettingsModal()}
               title="Configure API Keys, Mode & Capital Tier"
               className="px-2.5 py-1.5 rounded-lg bg-cockpit-surface hover:bg-cockpit-hover border border-cockpit-border text-cockpit-text hover:text-white transition flex items-center space-x-1.5 text-xs font-medium font-mono"
@@ -648,7 +647,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
           </div>
         </div>
       )}
-      <DeepStockLabModal isOpen={deepLabOpen} onClose={() => setDeepLabOpen(false)} />
+      <DeepStockLabModal isOpen={isDeepLabOpen} onClose={() => setIsDeepLabOpen(false)} />
     </>
   );
 };

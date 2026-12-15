@@ -553,7 +553,7 @@ async def test_single_candle_close_subscription_and_gemini_routing(monkeypatch):
 
         async def post(self, url, json=None):
             called_urls.append(url)
-            if "gemini-2.5-flash" in url:
+            if "gemini-3-flash-preview" in url:
                 return _FakeResp(404, {"error": "not found"})
             return _FakeResp(
                 200,
@@ -565,9 +565,9 @@ async def test_single_candle_close_subscription_and_gemini_routing(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
     res = await call_gemini_async(parts=[{"text": "hi"}])
     assert res["ok"] is True
-    assert res["model"] == "gemini-2.0-flash"
-    assert "gemini-2.5-flash" in called_urls[0]
-    assert "gemini-2.0-flash" in called_urls[1]
+    assert res["model"] == "gemini-3.5-flash-lite"
+    assert "gemini-3-flash-preview" in called_urls[0]
+    assert "gemini-3.5-flash-lite" in called_urls[1]
 
 
 def test_portfolio_risk_isolated_scalp_slot_and_sizing():

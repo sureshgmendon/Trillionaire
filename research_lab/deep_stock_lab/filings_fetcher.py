@@ -264,11 +264,11 @@ def parse_uploaded_report_with_gemini(
     symbol: str,
     filename: str,
     file_bytes: bytes,
-    model_candidates: tuple[str, ...] = ("gemini-2.5-pro", "gemini-2.5-flash"),
+    model_candidates: tuple[str, ...] = ("gemini-2.5-pro", "gemini-3-flash-preview", "gemini-3.5-flash-lite"),
 ) -> Dict[str, Any]:
     """
     Parses an Annual Report / Investor Presentation PDF using Gemini
-    (gemini-2.5-pro with gemini-2.5-flash fallback) to extract revenue geography mix,
+    (gemini-2.5-pro with gemini-3-flash-preview / gemini-3.5-flash-lite fallback) to extract revenue geography mix,
     management guidance, margin trends, and key risks.
     """
     sym = symbol.strip().upper()

@@ -301,7 +301,7 @@ Respond strictly with valid JSON format:
 """
         ai_res = await call_gemini_async(
             parts=[{"text": prompt}],
-            model_candidates=("gemini-2.5-flash", "gemini-2.0-flash"),
+            model_candidates=("gemini-3-flash-preview", "gemini-3.5-flash-lite"),
             timeout_sec=8.0,
             api_key=settings.gemini_api_key,
         )

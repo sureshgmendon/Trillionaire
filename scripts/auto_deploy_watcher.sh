@@ -77,6 +77,7 @@ fix_host_permissions() {
   mkdir -p "${REPO_DIR}/logs" \
            "${REPO_DIR}/research_lab/artifacts" \
            "${REPO_DIR}/research_lab/data_store" \
+           "${REPO_DIR}/research_lab/deep_stock_lab" \
            "${REPO_DIR}/sentinel/artifacts" 2>/dev/null || true
 
   if id -u "$TARGET_USER" >/dev/null 2>&1; then
@@ -89,6 +90,15 @@ fix_host_permissions() {
         "${REPO_DIR}/research_lab" \
         "${REPO_DIR}/sentinel" 2>/dev/null || true
   fi
+
+  sudo chmod -R a+rwX \
+    "${REPO_DIR}/logs" \
+    "${REPO_DIR}/research_lab" \
+    "${REPO_DIR}/sentinel" 2>/dev/null || \
+    chmod -R a+rwX \
+      "${REPO_DIR}/logs" \
+      "${REPO_DIR}/research_lab" \
+      "${REPO_DIR}/sentinel" 2>/dev/null || true
 }
 
 check_and_deploy_once() {

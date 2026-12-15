@@ -413,7 +413,8 @@ async def test_watchdog_26_rules_gemini_model_and_xlsx_rule_audit():
     from trading_engine.core.xlsx_reports import build_pl_report_workbook
 
     sig = inspect.signature(call_gemini_async)
-    assert "gemini-2.5-flash" in sig.parameters["model_candidates"].default
+    assert "gemini-3-flash-preview" in sig.parameters["model_candidates"].default
+    assert "gemini-2.5-flash" not in sig.parameters["model_candidates"].default
     assert "gemini-3.8-flash" not in sig.parameters["model_candidates"].default
 
     bus = EventBus()
