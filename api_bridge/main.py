@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from loguru import logger
 
 from api_bridge.routes.diagnostics import router as diagnostics_router, set_telegram_notifier
+from api_bridge.routes.deep_lab import router as deep_lab_router
 from api_bridge.routes.engine_control import router as control_router, set_engine
 from api_bridge.routes.health import router as health_router
 from api_bridge.routes.settings_control import router as settings_router
@@ -137,6 +138,7 @@ app.include_router(control_router, prefix="/api/v1")
 app.include_router(settings_router, prefix="/api/v1")
 app.include_router(diagnostics_router, prefix="/api/v1")
 app.include_router(watchdog_router, prefix="/api/v1")
+app.include_router(deep_lab_router, prefix="/api/v1")
 
 
 @app.get("/callback")

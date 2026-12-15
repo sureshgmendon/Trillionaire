@@ -44,6 +44,7 @@ from trading_engine.data.candle_aggregator import CandleAggregator
 from trading_engine.execution.order_manager import OrderManager
 from trading_engine.execution.paper_broker import PaperBroker
 from trading_engine.risk.portfolio_risk import PortfolioRiskGatekeeper
+from trading_engine.strategy.deep_stock_runner import DeepStockForecastRunner
 from trading_engine.strategy.live_runner import LiveStrategyRunner
 from trading_engine.strategy.nifty50_scalper import Nifty50Scalper
 from trading_engine.strategy.pair_trader import PairTradingRunner
@@ -112,6 +113,14 @@ class TrillionaireEngine:
             CandleCloseEvent, []
         ):
             self.bus.subscribe(CandleCloseEvent, self.pair_trader.on_candle_close)
+        self.deep_stock_runner = DeepStockForecastRunner(
+            event_bus=self.bus,
+            strategy_runner=self.strategy_runner,
+        )
+        if hasattr(self.bus, "subscribe") and self.deep_stock_runner.on_candle_close not in self.bus._subscribers.get(
+            CandleCloseEvent, []
+        ):
+            self.bus.subscribe(CandleCloseEvent, self.deep_stock_runner.on_candle_close)
 
         # 4. Portfolio Risk Gatekeeper & 24/7 Base Bible Watchdog
         self.risk_gatekeeper = risk_gatekeeper or PortfolioRiskGatekeeper(
@@ -181,6 +190,10 @@ class TrillionaireEngine:
             self.pair_trader.open_positions = self.order_manager.open_positions
         if hasattr(self.pair_trader, "order_manager"):
             self.pair_trader.order_manager = self.order_manager
+        if hasattr(self.deep_stock_runner, "open_positions"):
+            self.deep_stock_runner.open_positions = self.order_manager.open_positions
+        if hasattr(self.deep_stock_runner, "order_manager"):
+            self.deep_stock_runner.order_manager = self.order_manager
         if getattr(self.order_manager, "candle_aggregator", None) is None:
             self.order_manager.candle_aggregator = self.candle_aggregator
         if getattr(self.order_manager, "on_trade_closed", None) is None and hasattr(self.nifty50_scalper, "record_closed_trade"):
@@ -544,6 +557,8 @@ class TrillionaireEngine:
             self.nifty50_scalper.is_paused = True
         if hasattr(self, "pair_trader") and hasattr(self.pair_trader, "is_paused"):
             self.pair_trader.is_paused = True
+        if hasattr(self, "deep_stock_runner") and hasattr(self.deep_stock_runner, "is_paused"):
+            self.deep_stock_runner.is_paused = True
         logger.warning("[ENGINE CONTROL] Trading execution PAUSED. Feeder & Ticker remain streaming.")
         return {"status": "paused", "trading_paused": True}
 
@@ -556,6 +571,8 @@ class TrillionaireEngine:
             self.nifty50_scalper.is_paused = False
         if hasattr(self, "pair_trader") and hasattr(self.pair_trader, "is_paused"):
             self.pair_trader.is_paused = False
+        if hasattr(self, "deep_stock_runner") and hasattr(self.deep_stock_runner, "is_paused"):
+            self.deep_stock_runner.is_paused = False
         logger.info("[ENGINE CONTROL] Trading execution RESUMED.")
         return {"status": "resumed", "trading_paused": False}
 

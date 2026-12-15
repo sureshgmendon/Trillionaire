@@ -176,6 +176,22 @@ class WeekdayMarketScheduler:
         except Exception as exc:
             logger.error(f"[SCHEDULER 03:35 PM] Daily XLSX archiving error: {exc}")
 
+        try:
+            import json as _json
+            from research_lab.deep_stock_lab import DEEP_LAB_ROOT
+            from research_lab.deep_stock_lab.forecaster import run_evening_self_learning
+
+            if DEEP_LAB_ROOT.exists():
+                for sym_dir in DEEP_LAB_ROOT.iterdir():
+                    dna_file = sym_dir / "dna_profile.json"
+                    if sym_dir.is_dir() and dna_file.exists():
+                        dna = _json.loads(dna_file.read_text(encoding="utf-8"))
+                        if dna.get("live_monitor_enabled"):
+                            run_evening_self_learning(sym_dir.name)
+                            logger.info(f"[SCHEDULER 03:35 PM] Deep Stock self-learning updated {sym_dir.name}")
+        except Exception as exc:
+            logger.error(f"[SCHEDULER 03:35 PM] Deep Stock self-learning error: {exc}")
+
         if self.engine.is_running:
             await self.engine.stop()
 

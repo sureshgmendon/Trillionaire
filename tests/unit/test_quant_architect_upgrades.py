@@ -605,8 +605,12 @@ async def test_positive_expectancy_gate_trade_cap_30m_cooldown_and_5k_profit_loc
     # Open & profitably close INFY -> triggers 30-min cooldown + locks session side to BUY
     ord1 = await om.submit_signal_order(good_sig, quantity=10)
     assert ord1 is not None and ord1.status == OrderStatus.FILLED
-    await om.exit_position("INFY", reason="TARGET_HIT")
-    exit_wall = datetime.now(IST_TZ)
+    exit_wall = t0 + timedelta(minutes=5)
+    await om.exit_position(
+        "INFY",
+        reason="TARGET_HIT",
+        tick=Tick(instrument_token=1, tradingsymbol="INFY", timestamp_ist=exit_wall, ltp=1800.0, volume=1000, bid=1799.9, ask=1800.1),
+    )
     assert om.is_in_post_loss_cooldown("INFY", exit_wall + timedelta(minutes=20)) is True
     assert om.is_in_post_loss_cooldown("INFY", exit_wall + timedelta(minutes=31)) is False
     # Flip-flop SELL on INFY blocked even after 30 minutes

@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  FlaskConical,
   Pause,
   Play,
   Power,
@@ -22,6 +23,7 @@ import { ClosedTrade, EngineStatus, FunnelStage, Position, SystemVersionInfo, Ti
 import { ConnectionStatus } from "@/hooks/useTrillionaireStream";
 import { getIstClockString, isIstCutoffWindow } from "@/lib/istTime";
 import { computeOpenPositionMetrics } from "@/lib/pnl";
+import { DeepStockLabModal } from "@/components/DeepStockLabModal";
 
 interface TopTelemetryBarProps {
   connectionStatus: ConnectionStatus;
@@ -66,6 +68,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   const [cutoffActive, setCutoffActive] = useState<boolean>(false);
   const [showConfirmFlatten, setShowConfirmFlatten] = useState(false);
   const [isFlattening, setIsFlattening] = useState(false);
+  const [deepLabOpen, setDeepLabOpen] = useState(false);
   const [flattenToast, setFlattenToast] = useState<string | null>(null);
   const headerRef = useRef<HTMLElement | null>(null);
 
@@ -537,6 +540,16 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
             )}
 
             <button
+              type="button"
+              onClick={() => setDeepLabOpen(true)}
+              title="Open Single-Stock Deep Core AI Lab (5-Year Research & 10-Day Forecast)"
+              className="px-2.5 py-1.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/40 text-violet-200 hover:text-white transition flex items-center space-x-1.5 text-xs font-medium font-mono"
+            >
+              <FlaskConical className="h-3.5 w-3.5 text-violet-300" />
+              <span className="hidden lg:inline">Deep Stock Lab</span>
+            </button>
+
+            <button
               onClick={() => onOpenSettingsModal()}
               title="Configure API Keys, Mode & Capital Tier"
               className="px-2.5 py-1.5 rounded-lg bg-cockpit-surface hover:bg-cockpit-hover border border-cockpit-border text-cockpit-text hover:text-white transition flex items-center space-x-1.5 text-xs font-medium font-mono"
@@ -635,6 +648,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
           </div>
         </div>
       )}
+      <DeepStockLabModal isOpen={deepLabOpen} onClose={() => setDeepLabOpen(false)} />
     </>
   );
 };

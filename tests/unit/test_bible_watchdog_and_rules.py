@@ -418,7 +418,7 @@ async def test_watchdog_26_rules_gemini_model_and_xlsx_rule_audit():
 
     bus = EventBus()
     wd = BibleWatchdog(event_bus=bus)
-    assert len(wd.get_rule_checklist()) == 32
+    assert len(wd.get_rule_checklist()) == 33
 
     # Trigger M06 (losing SL tightened) & M09 (duplicate IT sector: INFY + TCS) & M10 (Sentinel error/late)
     t0 = _ist(10, 15)
@@ -473,10 +473,10 @@ async def test_watchdog_26_rules_gemini_model_and_xlsx_rule_audit():
     resp = client.get("/api/v1/watchdog/violations")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["summary"]["total_rules"] == 32
-    assert data["summary"]["passing_rules"] == 32 - data["summary"]["failed"]
+    assert data["summary"]["total_rules"] == 33
+    assert data["summary"]["passing_rules"] == 33 - data["summary"]["failed"]
     assert data["summary"]["failed"] >= 3
-    assert len(data["rules"]) == 32
+    assert len(data["rules"]) == 33
 
     wb = build_pl_report_workbook(
         pl_rows=[
@@ -507,11 +507,11 @@ async def test_watchdog_26_rules_gemini_model_and_xlsx_rule_audit():
     assert wb.sheetnames == ["PL Report", "Executed Orders", "Rule Audit"]
     pl_headers = [c.value for c in wb["PL Report"][1]]
     assert pl_headers[:4] == ["Product", "Instruments", "Side", "Qty"]
-    assert wb["Rule Audit"].max_row > 32
+    assert wb["Rule Audit"].max_row > 33
 
 
 def test_master_rules_yaml_dynamic_loading_and_m31(tmp_path):
-    """Adding M33 to master_rules.yaml dynamically increments total_rules 32 -> 33 with zero duplicates."""
+    """Adding M34 to master_rules.yaml dynamically increments total_rules 33 -> 34 with zero duplicates."""
     import shutil
     import yaml
     from trading_engine.core.xlsx_reports import build_pl_report_workbook
@@ -522,30 +522,30 @@ def test_master_rules_yaml_dynamic_loading_and_m31(tmp_path):
     shutil.copy2(src_yaml, custom_yaml)
 
     raw = yaml.safe_load(custom_yaml.read_text(encoding="utf-8"))
-    assert len(raw["rules"]) == 32
+    assert len(raw["rules"]) == 33
     raw["rules"].append(
         {
-            "code": "M33",
-            "rule_id": "M33_DYNAMIC_TEST_RULE",
+            "code": "M34",
+            "rule_id": "M34_DYNAMIC_TEST_RULE",
             "category": "Execution & Discipline",
-            "title": "Dynamic M33 Test Rule",
+            "title": "Dynamic M34 Test Rule",
             "description": "Verifies schema-driven rule monitor updates automatically.",
             "enabled": True,
             "version": "2.1",
             "updated_at": "2026-12-15",
         }
     )
-    # Also inject a duplicate M32 to prove loader deduplicates strictly by code
+    # Also inject a duplicate M33 to prove loader deduplicates strictly by code
     raw["rules"].append(dict(raw["rules"][-2]))
     custom_yaml.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
 
     bus = EventBus()
     wd = BibleWatchdog(event_bus=bus, rules_path=custom_yaml)
     checklist = wd.get_rule_checklist()
-    assert len(checklist) == 33
+    assert len(checklist) == 34
     codes = [r["code"] for r in checklist]
-    assert len(codes) == len(set(codes)) == 33
-    assert "M33" in codes
+    assert len(codes) == len(set(codes)) == 34
+    assert "M34" in codes
 
     class _StubEngine:
         bible_watchdog = wd
@@ -558,9 +558,9 @@ def test_master_rules_yaml_dynamic_loading_and_m31(tmp_path):
     resp = client.get("/api/v1/watchdog/violations")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["summary"]["total_rules"] == 33
-    assert data["summary"]["passing_rules"] == 33
-    assert len(data["rules"]) == 33
+    assert data["summary"]["total_rules"] == 34
+    assert data["summary"]["passing_rules"] == 34
+    assert len(data["rules"]) == 34
 
     wb = build_pl_report_workbook(
         pl_rows=[],
@@ -571,4 +571,4 @@ def test_master_rules_yaml_dynamic_loading_and_m31(tmp_path):
         rule_checklist=checklist,
         rule_violations=[],
     )
-    assert wb["Rule Audit"].max_row >= 34
+    assert wb["Rule Audit"].max_row >= 35

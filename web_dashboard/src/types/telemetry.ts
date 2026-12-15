@@ -376,6 +376,8 @@ export interface RuntimeSettings {
   enable_early_trend_exit?: boolean;
   entry_start_time_ist?: string;
   enable_pair_trading_strategy?: boolean;
+  enable_deep_stock_forecast?: boolean;
+  deep_stock_live_symbols?: string[];
   pair_max_open_pairs?: number;
   pair_gap_trigger_std?: number;
   pair_profit_target_pct?: number;
@@ -444,6 +446,8 @@ export interface UpdateSettingsPayload {
   enable_early_trend_exit?: boolean;
   entry_start_time_ist?: string;
   enable_pair_trading_strategy?: boolean;
+  enable_deep_stock_forecast?: boolean;
+  deep_stock_live_symbols?: string[];
   pair_max_open_pairs?: number;
   pair_gap_trigger_std?: number;
   pair_profit_target_pct?: number;

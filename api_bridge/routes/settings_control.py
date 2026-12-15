@@ -139,6 +139,8 @@ class UpdateSettingsRequest(BaseModel):
     enable_early_trend_exit: Optional[bool] = Field(default=None, description="Exit open position early on M5 close if stock crosses back across VWAP and parent sector flips against position")
     entry_start_time_ist: Optional[str] = Field(default=None, description="Opening bell entry start time in IST ('09:25' or '09:30')")
     enable_pair_trading_strategy: Optional[bool] = Field(default=None, description="Enable PAIR_TRADING strategy")
+    enable_deep_stock_forecast: Optional[bool] = Field(default=None, description="Enable DEEP_STOCK_FORECAST strategy")
+    deep_stock_live_symbols: Optional[List[str]] = Field(default=None, description="Symbols enabled for DEEP_STOCK_FORECAST")
     pair_max_open_pairs: Optional[int] = Field(default=None, ge=1, le=20, description="Max concurrent open twin pairs")
     pair_gap_trigger_std: Optional[float] = Field(default=None, gt=0, le=10.0, description="Gap stretch std-dev trigger")
     pair_profit_target_pct: Optional[float] = Field(default=None, gt=0, le=20.0, description="Combined pair target %")
@@ -243,6 +245,8 @@ async def get_runtime_settings(engine: TrillionaireEngine = Depends(get_engine))
         "enable_early_trend_exit": bool(getattr(settings, "enable_early_trend_exit", False)),
         "entry_start_time_ist": str(getattr(settings, "entry_start_time_ist", "09:25")),
         "enable_pair_trading_strategy": bool(getattr(settings, "enable_pair_trading_strategy", True)),
+        "enable_deep_stock_forecast": bool(getattr(settings, "enable_deep_stock_forecast", False)),
+        "deep_stock_live_symbols": list(getattr(settings, "deep_stock_live_symbols", []) or []),
         "pair_max_open_pairs": int(getattr(settings, "pair_max_open_pairs", 2)),
         "pair_gap_trigger_std": float(getattr(settings, "pair_gap_trigger_std", 1.2)),
         "pair_profit_target_pct": float(getattr(settings, "pair_profit_target_pct", 1.5)),

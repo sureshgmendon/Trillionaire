@@ -198,6 +198,14 @@ class Settings(BaseSettings):
         default=True,
         description="Enable PAIR_TRADING (Market-Neutral Same-Sector Twin Pair Mean Reversion) strategy",
     )
+    enable_deep_stock_forecast: bool = Field(
+        default=False,
+        description="Enable DEEP_STOCK_FORECAST strategy (default False until researched & enabled)",
+    )
+    deep_stock_live_symbols: List[str] = Field(
+        default_factory=list,
+        description="Symbols researched in Deep Stock Lab enabled for live paper/live execution",
+    )
     pair_max_open_pairs: int = Field(
         default=2,
         description="Maximum concurrent open twin pairs for PAIR_TRADING (1 pair = 1 slot)",
@@ -316,6 +324,18 @@ class Settings(BaseSettings):
                 {"id": "clear_cpr_path", "label": "Clear CPR Pivot Path", "enabled": True, "points": 10},
                 {"id": "fading_opening_volume", "label": "Fading Opening Volume", "enabled": True, "points": 10},
                 {"id": "broad_market_calm", "label": "Broad Market Calmness", "enabled": True, "points": 10},
+            ],
+            "DEEP_STOCK_FORECAST": [
+                {"id": "seasonal_peer_rank", "label": "5-Year Seasonal & Peer-Rank Strength", "enabled": True, "points": 10},
+                {"id": "global_macro_align", "label": "US & Global Macro Cue Alignment", "enabled": True, "points": 10},
+                {"id": "filing_ownership_match", "label": "Official Filing / Shareholding / News Match", "enabled": True, "points": 10},
+                {"id": "forecast_breathing_room", "label": "Forecast Range Breathing Room (>= Rs.10)", "enabled": True, "points": 10},
+                {"id": "near_forecast_oi_wall", "label": "Entry Near Predicted Low/High & Option OI Wall", "enabled": True, "points": 10},
+                {"id": "mtf_macd_turn", "label": "30m + 1h MACD Momentum Turn", "enabled": True, "points": 10},
+                {"id": "vwap_cpr_agreement", "label": "VWAP & CPR Pivot Agreement", "enabled": True, "points": 10},
+                {"id": "calm_sector_vix", "label": "Calm Parent Sector, Nifty 50 & India VIX", "enabled": True, "points": 10},
+                {"id": "volume_delivery_fiidii", "label": "Healthy Volume, Delivery % & FII/DII Flow", "enabled": True, "points": 10},
+                {"id": "forecast_hit_streak", "label": "Saved AI Forecast Hit-Rate Streak (>= 60%)", "enabled": True, "points": 10},
             ],
         },
         description="Customizable 10-clue confidence definitions per strategy (100 points total)",

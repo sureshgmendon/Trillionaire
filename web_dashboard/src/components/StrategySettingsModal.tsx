@@ -16,7 +16,8 @@ type StrategyTabId =
   | "MEAN_REVERSION"
   | "HIGH_RVOL_BREAKOUT"
   | "MORNING_GAP_FILL"
-  | "NIFTY50_SCALP";
+  | "NIFTY50_SCALP"
+  | "DEEP_STOCK_FORECAST";
 
 interface StrategySettingsModalProps {
   isOpen: boolean;
@@ -104,6 +105,18 @@ const DEFAULT_CLUES: Record<string, StrategyClueItem[]> = {
     { id: "fading_opening_volume", label: "Fading Opening Volume", enabled: true, points: 10 },
     { id: "broad_market_calm", label: "Broad Market Calmness", enabled: true, points: 10 },
   ],
+  DEEP_STOCK_FORECAST: [
+    { id: "seasonal_peer_rank", label: "5-Year Seasonal & Peer-Rank Strength", enabled: true, points: 10 },
+    { id: "global_macro_align", label: "US & Global Macro Cue Alignment", enabled: true, points: 10 },
+    { id: "filing_ownership_match", label: "Official Filing / Shareholding / News Match", enabled: true, points: 10 },
+    { id: "forecast_breathing_room", label: "Forecast Range Breathing Room (>= Rs.10)", enabled: true, points: 10 },
+    { id: "near_forecast_oi_wall", label: "Entry Near Predicted Low/High & Option OI Wall", enabled: true, points: 10 },
+    { id: "mtf_macd_turn", label: "30m + 1h MACD Momentum Turn", enabled: true, points: 10 },
+    { id: "vwap_cpr_agreement", label: "VWAP & CPR Pivot Agreement", enabled: true, points: 10 },
+    { id: "calm_sector_vix", label: "Calm Parent Sector, Nifty 50 & India VIX", enabled: true, points: 10 },
+    { id: "volume_delivery_fiidii", label: "Healthy Volume, Delivery % & FII/DII Flow", enabled: true, points: 10 },
+    { id: "forecast_hit_streak", label: "Saved AI Forecast Hit-Rate Streak (>= 60%)", enabled: true, points: 10 },
+  ],
 };
 
 const STRATEGY_META: Record<
@@ -146,6 +159,12 @@ const STRATEGY_META: Record<
     description:
       "Fast 1-minute pullback scalps on liquid NIFTY 50 leaders using the 5-factor 30m/1h MACD + EMA/CPR conviction engine.",
   },
+  DEEP_STOCK_FORECAST: {
+    tabLabel: "Deep Stock Forecast",
+    title: "Deep Stock Forecast (5-Year AI Lab)",
+    description:
+      "Opt-in single-stock strategy combining 5-year DNA, official NSE filings/OI walls, global macro cues, and 10-day rolling forecasts.",
+  },
 };
 
 const TABS_ORDER: StrategyTabId[] = [
@@ -155,6 +174,7 @@ const TABS_ORDER: StrategyTabId[] = [
   "HIGH_RVOL_BREAKOUT",
   "MORNING_GAP_FILL",
   "NIFTY50_SCALP",
+  "DEEP_STOCK_FORECAST",
 ];
 
 export const StrategySettingsModal: React.FC<StrategySettingsModalProps> = ({
@@ -174,6 +194,7 @@ export const StrategySettingsModal: React.FC<StrategySettingsModalProps> = ({
   const [enableRvol, setEnableRvol] = useState(true);
   const [enableGapFill, setEnableGapFill] = useState(true);
   const [enableScalp, setEnableScalp] = useState(true);
+  const [enableDeepForecast, setEnableDeepForecast] = useState(false);
 
   // Pair Trading params
   const [pairMaxOpen, setPairMaxOpen] = useState("2");
@@ -218,6 +239,7 @@ export const StrategySettingsModal: React.FC<StrategySettingsModalProps> = ({
         setEnableRvol(data.enable_rvol_breakout_strategy ?? true);
         setEnableGapFill(data.enable_gap_fill_strategy ?? true);
         setEnableScalp(data.enable_nifty50_scalp ?? true);
+        setEnableDeepForecast(data.enable_deep_stock_forecast ?? false);
 
         setPairMaxOpen(String(data.pair_max_open_pairs ?? 2));
         setPairGapTrigger(String(data.pair_gap_trigger_std ?? 1.2));
@@ -278,6 +300,8 @@ export const StrategySettingsModal: React.FC<StrategySettingsModalProps> = ({
         return enableGapFill;
       case "NIFTY50_SCALP":
         return enableScalp;
+      case "DEEP_STOCK_FORECAST":
+        return enableDeepForecast;
     }
   };
 
@@ -300,6 +324,9 @@ export const StrategySettingsModal: React.FC<StrategySettingsModalProps> = ({
         break;
       case "NIFTY50_SCALP":
         setEnableScalp((v) => !v);
+        break;
+      case "DEEP_STOCK_FORECAST":
+        setEnableDeepForecast((v) => !v);
         break;
     }
   };
@@ -339,6 +366,7 @@ export const StrategySettingsModal: React.FC<StrategySettingsModalProps> = ({
         enable_rvol_breakout_strategy: enableRvol,
         enable_gap_fill_strategy: enableGapFill,
         enable_nifty50_scalp: enableScalp,
+        enable_deep_stock_forecast: enableDeepForecast,
         pair_max_open_pairs: Math.max(1, parseInt(pairMaxOpen, 10) || 2),
         pair_gap_trigger_std: Math.max(0.1, parseFloat(pairGapTrigger) || 1.2),
         pair_profit_target_pct: Math.max(0.1, parseFloat(pairTargetPct) || 1.5),
@@ -761,6 +789,17 @@ export const StrategySettingsModal: React.FC<StrategySettingsModalProps> = ({
                     </label>
                   </div>
                   {renderClueBuilder("MORNING_GAP_FILL")}
+                </>
+              )}
+
+              {/* DEEP STOCK FORECAST */}
+              {activeTab === "DEEP_STOCK_FORECAST" && (
+                <>
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs text-slate-300">
+                    Deep Stock Forecast defaults to <strong>OFF</strong> and trades only symbols researched in{" "}
+                    <strong>Deep Stock Lab</strong> and enabled for Live Paper/Live trading.
+                  </div>
+                  {renderClueBuilder("DEEP_STOCK_FORECAST")}
                 </>
               )}
 

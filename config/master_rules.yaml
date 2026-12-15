@@ -330,7 +330,17 @@ rules:
     legacy_code: null
     category: "Conviction & Sizing"
     title: "Customizable 10-Clue Strategy Confidence"
-    description: "PAIR_TRADING, TREND_MOMENTUM, MEAN_REVERSION, HIGH_RVOL_BREAKOUT, and MORNING_GAP_FILL use editable 10-clue 100-pt confidence."
+    description: "PAIR_TRADING, TREND_MOMENTUM, MEAN_REVERSION, HIGH_RVOL_BREAKOUT, MORNING_GAP_FILL, and DEEP_STOCK_FORECAST use editable 10-clue 100-pt confidence."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M33"
+    rule_id: "M33_DEEP_STOCK_FORECAST"
+    legacy_code: null
+    category: "Conviction & Sizing"
+    title: "Deep Stock Forecast AI Lab Opt-In"
+    description: "DEEP_STOCK_FORECAST defaults OFF until researched & enabled, enforcing >=60% entry, <40% CONFIDENCE_STOP, and >=80% target ride."
     enabled: true
     version: "2.0"
     updated_at: "2026-12-15"
