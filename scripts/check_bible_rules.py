@@ -11,8 +11,11 @@ import argparse
 import ast
 import json
 from pathlib import Path
+import re
 import sys
 from typing import Any, Dict, List
+
+import yaml
 
 
 FORBIDDEN_SUB750_SYMBOLS = {"ITC", "ONGC", "GAIL", "PNB", "PETRONET", "NTPC", "NHPC"}
@@ -48,11 +51,11 @@ def audit_bible_rules(repo_root: Path) -> List[str]:
 
     defaults = _extract_settings_defaults(settings_py)
 
-    # R1: Minimum Entry Confidence >= 50%
+    # R1: Minimum Entry Confidence >= 60%
     min_conf = float(defaults.get("min_entry_confidence", 0.0))
-    if min_conf < 0.50:
+    if min_conf < 0.60:
         violations.append(
-            f"[R1 CONFLICT] config/settings.py min_entry_confidence={min_conf} is below mandatory Base Bible floor 0.50 (50%)."
+            f"[R1 CONFLICT] config/settings.py min_entry_confidence={min_conf} is below mandatory Base Bible floor 0.60 (60%)."
         )
 
     confidence_py = repo_root / "trading_engine" / "strategy" / "confidence.py"
@@ -140,12 +143,62 @@ def audit_bible_rules(repo_root: Path) -> List[str]:
         try:
             rr = json.loads(runtime_rules_path.read_text(encoding="utf-8"))
             if isinstance(rr, dict):
-                if "min_entry_confidence" in rr and float(rr["min_entry_confidence"]) < 0.50:
+                if "min_entry_confidence" in rr and float(rr["min_entry_confidence"]) < 0.60:
                     violations.append(
-                        f"[R1 RUNTIME CONFLICT] runtime_rules.json sets min_entry_confidence={rr['min_entry_confidence']} < 0.50"
+                        f"[R1 RUNTIME CONFLICT] runtime_rules.json sets min_entry_confidence={rr['min_entry_confidence']} < 0.60"
                     )
         except Exception as exc:
             violations.append(f"[R5 CONFLICT] Invalid JSON in runtime_rules.json: {exc}")
+
+    # Validate config/master_rules.yaml schema & Rule Audit Sync Invariant if present
+    master_rules_yaml = repo_root / "config" / "master_rules.yaml"
+    if master_rules_yaml.exists():
+        try:
+            raw_yaml = yaml.safe_load(master_rules_yaml.read_text(encoding="utf-8"))
+            if not isinstance(raw_yaml, dict) or not isinstance(raw_yaml.get("rules"), list):
+                violations.append("[MASTER RULES CONFLICT] config/master_rules.yaml must contain a 'rules' list.")
+            else:
+                default_categories = {
+                    "Base Bible",
+                    "Conviction & Sizing",
+                    "SL & Profit Protection",
+                    "Sector & Risk Guard",
+                    "Sentinel & Filters",
+                    "Execution & Discipline",
+                }
+                declared_cats = raw_yaml.get("categories")
+                valid_categories = set(declared_cats) if isinstance(declared_cats, list) and declared_cats else default_categories
+                seen_codes: set[str] = set()
+                by_code: Dict[str, Dict[str, Any]] = {}
+                for idx, entry in enumerate(raw_yaml["rules"]):
+                    if not isinstance(entry, dict):
+                        violations.append(f"[MASTER RULES CONFLICT] Rule #{idx + 1} in config/master_rules.yaml must be a mapping.")
+                        continue
+                    code = str(entry.get("code") or "").strip().upper()
+                    if not re.match(r"^M\d{2,}$", code):
+                        violations.append(f"[MASTER RULES CONFLICT] Invalid rule code '{code}' at index {idx + 1}; expected M01..MXX.")
+                    elif code in seen_codes:
+                        violations.append(f"[MASTER RULES CONFLICT] Duplicate rule code '{code}' in config/master_rules.yaml.")
+                    else:
+                        seen_codes.add(code)
+                        by_code[code] = entry
+                    cat = str(entry.get("category") or "").strip()
+                    if cat not in valid_categories:
+                        violations.append(f"[MASTER RULES CONFLICT] Rule {code or idx + 1} has unknown category '{cat}'.")
+                    title = str(entry.get("title") or "").strip()
+                    desc = str(entry.get("description") or "").strip()
+                    if not title or not desc:
+                        violations.append(f"[MASTER RULES CONFLICT] Rule {code or idx + 1} must have non-empty title and description.")
+                if "M01" in by_code:
+                    m01_text = f"{by_code['M01'].get('title', '')} {by_code['M01'].get('description', '')}"
+                    if "60%" not in m01_text and "0.60" not in m01_text:
+                        violations.append("[MASTER RULES CONFLICT] M01 in config/master_rules.yaml is out of sync with min_entry_confidence=0.60 (60%).")
+                if "M02" in by_code:
+                    m02_text = f"{by_code['M02'].get('title', '')} {by_code['M02'].get('description', '')}"
+                    if "80%" not in m02_text and "0.80" not in m02_text:
+                        violations.append("[MASTER RULES CONFLICT] M02 in config/master_rules.yaml is out of sync with high_confidence_threshold=0.80 (80%).")
+        except Exception as exc:
+            violations.append(f"[MASTER RULES CONFLICT] Failed to parse config/master_rules.yaml: {exc}")
 
     return violations
 

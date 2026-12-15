@@ -381,10 +381,12 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
   const [hideAutoCancelledOco, setHideAutoCancelledOco] = useState(true);
   const [reportSearch, setReportSearch] = useState("");
   const [ruleAuditData, setRuleAuditData] = useState<{
-    summary: { total_rules: number; passed: number; failed: number };
+    summary: { total_rules: number; passing_rules?: number; passed: number; failed: number };
     rules: Array<{
       rule_id: string;
       code: string;
+      display_code?: string;
+      legacy_code?: string | null;
       category: string;
       title: string;
       description: string;
@@ -427,7 +429,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
       if (res.ok) {
         const data = await res.json();
         setRuleAuditData({
-          summary: data.summary || { total_rules: 26, passed: 26, failed: 0 },
+          summary: data.summary || { total_rules: 30, passing_rules: 30, passed: 30, failed: 0 },
           rules: data.rules || [],
           violations: data.violations || [],
         });
@@ -740,13 +742,49 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
 
   const dedupedAuditRules = useMemo(() => {
     const raw = ruleAuditData?.rules ?? [];
-    const byKey = new Map<string, (typeof raw)[number]>();
+    const byCode = new Map<string, (typeof raw)[number]>();
     for (const r of raw) {
-      const k = r.rule_id || r.code;
-      byKey.set(k, r);
+      const normCode = String(r.code || r.rule_id || "").trim().toUpperCase();
+      if (normCode) {
+        byCode.set(normCode, r);
+      }
     }
-    return Array.from(byKey.values());
+    return Array.from(byCode.values());
   }, [ruleAuditData]);
+
+  const groupedAuditCategories = useMemo(() => {
+    const preferredOrder = [
+      "Base Bible",
+      "Conviction & Sizing",
+      "SL & Profit Protection",
+      "Sector & Risk Guard",
+      "Sentinel & Filters",
+      "Execution & Discipline",
+    ];
+    const buckets = new Map<string, typeof dedupedAuditRules>();
+    for (const cat of preferredOrder) {
+      buckets.set(cat, []);
+    }
+    for (const rule of dedupedAuditRules) {
+      const cat = (rule.category || "General").trim();
+      if (!buckets.has(cat)) buckets.set(cat, []);
+      buckets.get(cat)!.push(rule);
+    }
+    return Array.from(buckets.entries())
+      .filter(([, items]) => items.length > 0)
+      .map(([category, items]) => {
+        const passing = items.filter((r) => r.status === "PASS").length;
+        return { category, items, passing, total: items.length };
+      });
+  }, [dedupedAuditRules]);
+
+  const auditTotalCount =
+    dedupedAuditRules.length > 0 ? dedupedAuditRules.length : (ruleAuditData?.summary?.total_rules ?? 30);
+  const auditPassingCount =
+    dedupedAuditRules.length > 0
+      ? dedupedAuditRules.filter((r) => r.status === "PASS").length
+      : (ruleAuditData?.summary?.passing_rules ?? ruleAuditData?.summary?.passed ?? auditTotalCount);
+  const auditFailedCount = Math.max(0, auditTotalCount - auditPassingCount);
 
   const dedupedAuditViolations = useMemo(() => {
     const raw = ruleAuditData?.violations ?? [];
@@ -815,7 +853,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
             <span>P&amp;L Report ({reportItems.length})</span>
           </button>
 
-          {/* Tab 4: Rule Audit (26 Master Rules) */}
+          {/* Tab 4: Rule Audit (Schema-Driven Master Rules) */}
           <button
             type="button"
             onClick={() => setActiveTab("RULE_AUDIT")}
@@ -827,11 +865,11 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
           >
             <ShieldCheck
               className={`h-3.5 w-3.5 ${
-                (ruleAuditData?.summary?.failed ?? 0) > 0 ? "text-rose-400" : "text-cyan-400"
+                auditFailedCount > 0 ? "text-rose-400" : "text-cyan-400"
               }`}
             />
             <span>
-              Rule Audit ({ruleAuditData?.summary?.passed ?? 26}/{ruleAuditData?.summary?.total_rules ?? 26})
+              Rule Audit ({auditPassingCount}/{auditTotalCount})
             </span>
           </button>
         </div>
@@ -1668,29 +1706,29 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
         </div>
       )}
 
-      {/* TAB 4: RULE AUDIT (26 Master Rules Status + Chronological Violation Log) */}
+      {/* TAB 4: RULE AUDIT (Schema-Driven Master Rules Status + Category Banners + Violation Log) */}
       {activeTab === "RULE_AUDIT" && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           <div className="shrink-0 px-3 py-2 border-b border-cockpit-border bg-slate-950/80 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
             <div className="flex items-center space-x-2">
               <ShieldCheck
                 className={`h-4 w-4 ${
-                  (ruleAuditData?.summary?.failed ?? 0) > 0 ? "text-rose-400" : "text-emerald-400"
+                  auditFailedCount > 0 ? "text-rose-400" : "text-emerald-400"
                 }`}
               />
-              <span className="font-bold text-white">26-Rule Master Freeze Audit</span>
+              <span className="font-bold text-white">{auditTotalCount}-Rule Master Freeze Audit</span>
               <span
                 className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                  (ruleAuditData?.summary?.failed ?? 0) > 0
+                  auditFailedCount > 0
                     ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
                     : "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
                 }`}
               >
-                {ruleAuditData?.summary?.passed ?? 26}/{ruleAuditData?.summary?.total_rules ?? 26} PASSING
+                {auditPassingCount}/{auditTotalCount} PASSING
               </span>
-              {(ruleAuditData?.summary?.failed ?? 0) > 0 && (
+              {auditFailedCount > 0 && (
                 <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                  {ruleAuditData?.summary?.failed} FAILED
+                  {auditFailedCount} FAILED
                 </span>
               )}
             </div>
@@ -1710,37 +1748,59 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
               <thead className="sticky top-0 z-10 bg-slate-950/95 backdrop-blur border-b border-cockpit-border text-[10px] text-cockpit-muted uppercase">
                 <tr>
                   <th className="py-2 px-2">Code</th>
-                  <th className="py-2 px-2">Category</th>
                   <th className="py-2 px-2">Rule</th>
                   <th className="py-2 px-2 text-center">Status</th>
                   <th className="py-2 px-2">Details</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-cockpit-border/40">
-                {dedupedAuditRules.map((r) => (
-                  <tr key={r.rule_id} className="hover:bg-cockpit-surface/50">
-                    <td className="py-1.5 px-2 font-bold text-cyan-300 whitespace-nowrap">{r.code}</td>
-                    <td className="py-1.5 px-2 text-slate-400 whitespace-nowrap">{r.category}</td>
-                    <td className="py-1.5 px-2 text-white font-semibold">{r.title}</td>
-                    <td className="py-1.5 px-2 text-center whitespace-nowrap">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                          r.status === "PASS"
-                            ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
-                            : "bg-rose-500/20 text-rose-300 border-rose-500/40"
-                        }`}
-                      >
-                        {r.status}
-                      </span>
-                    </td>
-                    <td className="py-1.5 px-2 text-[11px] font-sans text-slate-300">
-                      {r.last_violation ? (
-                        <span className="text-rose-300">{r.last_violation}</span>
-                      ) : (
-                        r.description
-                      )}
-                    </td>
-                  </tr>
+                {groupedAuditCategories.map((grp) => (
+                  <React.Fragment key={grp.category}>
+                    <tr className="bg-slate-900/90 border-y border-slate-700/80">
+                      <td colSpan={4} className="py-1.5 px-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+                            {grp.category} — {grp.total} {grp.total === 1 ? "Rule" : "Rules"}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                              grp.passing === grp.total
+                                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                                : "bg-rose-500/15 text-rose-300 border-rose-500/40"
+                            }`}
+                          >
+                            {grp.passing}/{grp.total} PASS
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                    {grp.items.map((r) => (
+                      <tr key={r.code || r.rule_id} className="hover:bg-cockpit-surface/50">
+                        <td className="py-1.5 px-2 font-bold text-cyan-300 whitespace-nowrap">
+                          {r.display_code || r.code}
+                        </td>
+                        <td className="py-1.5 px-2 text-white font-semibold">{r.title}</td>
+                        <td className="py-1.5 px-2 text-center whitespace-nowrap">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                              r.status === "PASS"
+                                ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                                : "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                            }`}
+                          >
+                            {r.status}
+                          </span>
+                        </td>
+                        <td className="py-1.5 px-2 text-[11px] font-sans text-slate-300">
+                          {r.last_violation ? (
+                            <span className="text-rose-300">{r.last_violation}</span>
+                          ) : (
+                            r.description
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </React.Fragment>
                 ))}
               </tbody>
             </table>

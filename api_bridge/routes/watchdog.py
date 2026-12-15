@@ -71,13 +71,15 @@ async def get_watchdog_violations(
     violations = wd.list_violations(limit=limit)
     rules = wd.get_rule_checklist()
     failed_count = sum(1 for r in rules if r["status"] == "FAIL")
+    passing_count = len(rules) - failed_count
     return {
         "count": len(violations),
         "violations": violations,
         "rules": rules,
         "summary": {
             "total_rules": len(rules),
-            "passed": len(rules) - failed_count,
+            "passing_rules": passing_count,
+            "passed": passing_count,
             "failed": failed_count,
         },
         "whatsapp_alerts_enabled": bool(getattr(settings, "whatsapp_alerts_enabled", False)),

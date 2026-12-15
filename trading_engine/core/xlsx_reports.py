@@ -548,7 +548,7 @@ def build_pl_report_workbook(
         ws_ord.oddHeader.right.text = f"LIVE AS OF {live_hhmm} IST"
     _autofit_columns(ws_ord)
 
-    # 3. Rule Audit Sheet (26-Rule Master Freeze Checklist + Violation Log)
+    # 3. Rule Audit Sheet (Schema-Driven Master Rule Checklist + Violation Log)
     ws_audit = wb.create_sheet(title="Rule Audit")
     ws_audit.sheet_properties.tabColor = "0F766E"
     _style_sheet(ws_audit, RULE_AUDIT_HEADERS, header_color="0F172A")
@@ -565,7 +565,7 @@ def build_pl_report_workbook(
         status_val = str(rule.get("status") or "PASS").upper()
         v_msg = rule.get("last_violation") or rule.get("description") or ""
         ws_audit.append([
-            rule.get("code", ""),
+            rule.get("display_code") or rule.get("code", ""),
             rule.get("rule_id", ""),
             rule.get("category", ""),
             rule.get("title", ""),

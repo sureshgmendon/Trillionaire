@@ -13,9 +13,11 @@ Sentinel pre-market timing, and trade exit against all 26 Master Freeze & Base B
 
 from collections import deque
 from datetime import datetime, time
+from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional
 import uuid
 from loguru import logger
+import yaml
 
 from config.settings import settings
 from shared.constants import IST_TZ
@@ -38,38 +40,56 @@ def _norm_conf(val: Optional[float], default: float) -> float:
     return round(f / 100.0, 4) if f > 1.0 else round(f, 4)
 
 
-MASTER_26_RULES: List[Dict[str, str]] = [
-    {"rule_id": "R1_MIN_ENTRY_CONFIDENCE", "code": "M01 / R1", "category": "Base Bible", "title": "Minimum Entry Confidence >= 60%", "description": "No new entry signal or order may fire below 60% 5-factor conviction (50% MTF base + >=10% extra confirmation)."},
-    {"rule_id": "R2_HIGH_CONFIDENCE_PROTECTION", "code": "M02 / R2", "category": "Base Bible", "title": "80%+ High-Confidence Exit Exemption", "description": "Positions >= 80% skip PROFIT_LOCK, EARLY_TREND_EXIT, and +1R partial booking."},
-    {"rule_id": "R3_PRICE_BOUNDS", "code": "M03 / R3", "category": "Base Bible", "title": "Stock Price Bounds (₹750–₹1,00,000)", "description": "Active universe and entries stay cleanly inside configured min/max stock LTP bounds."},
-    {"rule_id": "R4_DAILY_TRADE_CAPACITY", "code": "M04 / R4", "category": "Base Bible", "title": "Daily Trade & Slot Capacity", "description": "Daily trade cap >= 15 (or 0 unlimited) and max open slots >= 5."},
-    {"rule_id": "R5_RUNTIME_TOGGLES", "code": "M05 / R5", "category": "Base Bible", "title": "Independent Strategy & Booster Toggles", "description": "All 5 strategies & 5 safety boosters remain live-toggleable via runtime_rules.json."},
-    {"rule_id": "M06_NO_LOSING_SL_TIGHTEN", "code": "M06", "category": "SL Protection", "title": "No SL Tightening on Losing Trades", "description": "Losing or flat positions (unrealized_pnl <= 0) must never have their initial SL tightened."},
-    {"rule_id": "M07_NO_PREMATURE_PROFIT_LOCK", "code": "M07", "category": "Profit Lock", "title": "No Profit-Lock Below +1.0R Net", "description": "Individual PROFIT_LOCK exits cannot fire below +1.0R net or at a net loss after MIS charges."},
-    {"rule_id": "M08_POST_TAX_BREAKEVEN_1R", "code": "M08", "category": "Partial Booking", "title": "+1R Cost-Cleared Partial & Breakeven", "description": "Standard (<80%) trades book 50% at +1R net and move remaining SL to entry +/- charges/share."},
-    {"rule_id": "M09_MAX_ONE_PER_SECTOR", "code": "M09", "category": "Sector Guard", "title": "Max 1 Open Position Per Sector", "description": "At most 1 open position is permitted per NSE sector index simultaneously."},
-    {"rule_id": "M10_PREMARKET_SENTINEL", "code": "M10", "category": "Sentinel AI", "title": "Pre-Market Sentinel Before 09:15 IST", "description": "Sentinel news triage runs pre-market (< 09:15 IST) or uses cached tags with valid Gemini 2.5 Flash."},
-    {"rule_id": "M11_POSITIVE_EXPECTANCY_RR", "code": "M11", "category": "Expectancy", "title": "Positive RR (>= 1.75x) & 4x Charge Gate", "description": "Every entry satisfies TP >= 1.75x SL and gross TP >= 4.0x Zerodha MIS charges."},
-    {"rule_id": "M12_MIN_DAILY_ADR", "code": "M12", "category": "Stock Filter", "title": "Minimum ₹10 Daily ADR Breathing Space", "description": "Only stocks with 14-day ADR >= ₹10.00 are eligible for trading."},
-    {"rule_id": "M13_SWING_EXHAUSTION_GUARD", "code": "M13", "category": "Stock Filter", "title": "70% Daily Swing Exhaustion Guard", "description": "Skip new entries once intraday range reaches >= 70% of 14-day ADR."},
-    {"rule_id": "M14_SEBI_ORDER_RATE_LIMIT", "code": "M14", "category": "SEBI Compliance", "title": "SEBI Rate Limit & Marketable Limits", "description": "Order submission respects <= 10 orders/sec and disallows pure MARKET orders."},
-    {"rule_id": "M15_PRICE_SANITY_GUARD", "code": "M15", "category": "Execution", "title": "5% LTP Price Sanity Guard", "description": "Rejects orders or fills deviating > 5% from live symbol LTP."},
-    {"rule_id": "M16_OCO_BRACKET_INTEGRITY", "code": "M16", "category": "Execution", "title": "Strict OCO Bracket Synchronization", "description": "Paired SL and Target legs stay synced to live position qty and auto-cancel opposite leg."},
-    {"rule_id": "M17_COOLDOWN_NO_FLIPFLOP", "code": "M17", "category": "Overtrading", "title": "30-Min Cooldown & Flip-Flop Ban", "description": "Enforces 30m post-trade cooldown and bans opposite-direction flip-flops same session."},
-    {"rule_id": "M18_ONE_POSITION_PER_SYMBOL", "code": "M18", "category": "Risk Guard", "title": "Single Position Per Symbol Lock", "description": "Prevents duplicate simultaneous open positions on the same trading symbol."},
-    {"rule_id": "M19_DAILY_MTM_KILL_SWITCH", "code": "M19", "category": "Risk Guard", "title": "-1.5% Daily Drawdown Kill-Switch", "description": "Liquidates and locks session immediately if daily MTM breaches -1.5% drawdown."},
-    {"rule_id": "M20_PROFIT_LOCK_LADDER", "code": "M20", "category": "Profit Lock", "title": "+₹5,000 Profit-Lock & Bonus Ladder", "description": "Portfolio profit floor arms at +₹5,000 (+1.0%) with +₹4,500/+₹5,000 guaranteed trailing lock."},
-    {"rule_id": "M21_EOD_MANDATORY_SQUAREOFF", "code": "M21", "category": "MIS Discipline", "title": "Mandatory 15:10–15:15 IST Square-Off", "description": "All intraday MIS positions flatten cleanly ahead of Zerodha auto-square-off cutoff."},
-    {"rule_id": "M22_ZERODHA_SOLE_FEEDER", "code": "M22", "category": "Market Data", "title": "Zerodha Kite Connect Sole Feeder", "description": "Live ticks and historical warmup use Zerodha Kite Connect with resilient disk cache."},
-    {"rule_id": "M23_CONFIDENCE_METADATA", "code": "M23", "category": "Transparency", "title": "5-Factor Conviction Score Attached", "description": "Every Signal, Order, Position, and ClosedTrade carries confidence score & breakdown."},
-    {"rule_id": "M24_LUNCH_VOLUME_FILTER", "code": "M24", "category": "Session Filter", "title": "Choppy Lunch RVOL >= 2.0 Filter", "description": "Blocks weak entries between 11:45–13:15 IST unless relative volume >= 2.0."},
-    {"rule_id": "M25_OPENING_BELL_GATE", "code": "M25", "category": "Session Filter", "title": "Opening Bell Start Window Gate", "description": "Respects 09:18 IST Scalp and 09:25/09:30 IST Main entry start times."},
-    {"rule_id": "M26_IMMUTABLE_AUDIT_LEDGER", "code": "M26", "category": "Reporting", "title": "Immutable Closed Trades & XLSX Audit", "description": "Captures entry, active SL, target, side, fees, and exit reason in real-time ledger."},
-]
+MASTER_RULES_PATH = Path(__file__).resolve().parents[2] / "config" / "master_rules.yaml"
+
+
+def load_master_rules(rules_path: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """
+    Loads the active Master Rules registry dynamically from config/master_rules.yaml,
+    deduplicated strictly by normalized `code` (M01..MXX) while preserving order.
+    """
+    target = rules_path or MASTER_RULES_PATH
+    if not target.exists():
+        return []
+    try:
+        raw = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+        raw_rules = raw.get("rules") if isinstance(raw, dict) else []
+        if not isinstance(raw_rules, list):
+            return []
+        deduped: Dict[str, Dict[str, Any]] = {}
+        for item in raw_rules:
+            if not isinstance(item, dict):
+                continue
+            if item.get("enabled") is False:
+                continue
+            code = str(item.get("code") or "").strip().upper()
+            if not code:
+                continue
+            legacy = str(item.get("legacy_code") or "").strip().upper()
+            display_code = f"{code} / {legacy}" if legacy else code
+            deduped[code] = {
+                "rule_id": str(item.get("rule_id") or code).strip(),
+                "code": code,
+                "legacy_code": legacy or None,
+                "display_code": display_code,
+                "category": str(item.get("category") or "General").strip(),
+                "title": str(item.get("title") or code).strip(),
+                "description": str(item.get("description") or "").strip(),
+                "enabled": bool(item.get("enabled", True)),
+                "version": str(item.get("version") or "1.0"),
+                "updated_at": str(item.get("updated_at") or ""),
+            }
+        return list(deduped.values())
+    except Exception as exc:
+        logger.warning(f"[MASTER RULES LOAD] Failed reading {target}: {exc}")
+        return []
+
+
+MASTER_26_RULES: List[Dict[str, Any]] = load_master_rules()
 
 
 class BibleWatchdog:
-    """24/7 runtime compliance auditor enforcing all 26 Master Freeze & Base Bible rules."""
+    """24/7 runtime compliance auditor enforcing schema-driven Master Rules (config/master_rules.yaml)."""
 
     def __init__(
         self,
@@ -77,12 +97,14 @@ class BibleWatchdog:
         whatsapp_notifier: Optional[WhatsAppNotifier] = None,
         max_violations: int = 500,
         sector_resolver: Optional[Callable[[str], str]] = None,
+        rules_path: Optional[Path] = None,
     ) -> None:
         self.bus = event_bus or bus
         self.whatsapp = whatsapp_notifier or WhatsAppNotifier()
         self.violations: Deque[Dict[str, Any]] = deque(maxlen=max_violations)
         self._recorded_keys: set[str] = set()
         self._sector_resolver = sector_resolver
+        self.rules_path = rules_path or MASTER_RULES_PATH
         self._open_positions_ref: Dict[str, Position] = {}
         self._sentinel_last_run_ist: Optional[datetime] = None
         self._sentinel_last_error: Optional[str] = None
@@ -366,23 +388,30 @@ class BibleWatchdog:
         return list(reversed(list(self.violations)))[: max(1, limit)]
 
     def get_rule_checklist(self) -> List[Dict[str, Any]]:
-        """Returns structured 26-rule pass/fail audit checklist for UI Rule Audit tab & XLSX."""
+        """Returns schema-driven pass/fail audit checklist loaded from config/master_rules.yaml."""
         by_rule: Dict[str, List[Dict[str, Any]]] = {}
         for v in self.violations:
             by_rule.setdefault(str(v.get("rule_id") or ""), []).append(v)
 
+        rules = load_master_rules(self.rules_path)
         checklist: List[Dict[str, Any]] = []
-        for rule in MASTER_26_RULES:
+        for rule in rules:
             rid = rule["rule_id"]
-            vlist = by_rule.get(rid, [])
+            code = rule["code"]
+            vlist = by_rule.get(rid) or by_rule.get(code) or []
             latest = vlist[-1] if vlist else None
             checklist.append(
                 {
                     "rule_id": rid,
-                    "code": rule["code"],
+                    "code": code,
+                    "legacy_code": rule.get("legacy_code"),
+                    "display_code": rule.get("display_code") or code,
                     "category": rule["category"],
                     "title": rule["title"],
                     "description": rule["description"],
+                    "enabled": rule.get("enabled", True),
+                    "version": rule.get("version", "1.0"),
+                    "updated_at": rule.get("updated_at", ""),
                     "status": "FAIL" if vlist else "PASS",
                     "violation_count": len(vlist),
                     "last_violation": latest.get("message") if latest else None,

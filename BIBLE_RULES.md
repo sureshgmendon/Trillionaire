@@ -29,3 +29,8 @@ If any proposed code or configuration change conflicts with a rule below, **STOP
 
 ### R5 — Independent Live UI Toggles & Runtime Persistence
 - All **5 Strategies** (`Trend Momentum`, `Mean Reversion`, `High-Volume Breakout`, `Morning Gap-Fill`, `Quick Scalp`) and **5 Safety Boosters** (`Profit-Only Watcher`, `50% Partial Booking`, `Early Trend Exit`, `Lunch Volume Filter`, `AI Chart Trap Check`) must remain independently toggleable in **Settings & Keys → Rules & Strategies**, checked live on every candle close, and persisted via `research_lab/artifacts/runtime_rules.json` without editing code or `.env`.
+
+### Rule Audit Sync Invariant (`config/master_rules.yaml`)
+- All active Master Rules (`M01`–`M30+`) are defined in a single source of truth at [`config/master_rules.yaml`](config/master_rules.yaml) and loaded dynamically by `BibleWatchdog`, `GET /api/v1/watchdog/violations`, and the Excel `Rule Audit` worksheet.
+- Whenever any commit modifies trading rules, risk thresholds, entry/exit gates, or strategy limits in `trading_engine/` or `config/settings.py`, it **MUST** also update the corresponding rule entry (or add a new `M31+` rule entry) in `config/master_rules.yaml` and `BIBLE_RULES.md`.
+- Highlights synced in `config/master_rules.yaml`: `M27` (`< 40%` live confidence immediate `CONFIDENCE_STOP` exit), `M28` (dynamic `80%+` live-confidence ride-to-target), `M29` (`1.5x` sizing & notional cap on `80%+` entries), and `M30` (`₹20.00` max target cap on `> ₹50` ADR movers).

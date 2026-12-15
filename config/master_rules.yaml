@@ -1,0 +1,316 @@
+# Trillionaire Master Rule Registry (Single Source of Truth)
+# Loaded dynamically by BibleWatchdog, GET /api/v1/watchdog/violations,
+# xlsx_reports.py (Rule Audit worksheet), and scripts/check_bible_rules.py.
+# Whenever any trading rule, risk threshold, or strategy limit changes, update this file and BIBLE_RULES.md.
+
+version: "2.0"
+updated_at: "2026-12-15"
+
+categories:
+  - "Base Bible"
+  - "Conviction & Sizing"
+  - "SL & Profit Protection"
+  - "Sector & Risk Guard"
+  - "Sentinel & Filters"
+  - "Execution & Discipline"
+
+rules:
+  - code: "M01"
+    rule_id: "R1_MIN_ENTRY_CONFIDENCE"
+    legacy_code: "R1"
+    category: "Base Bible"
+    title: "Minimum Entry Confidence >= 60%"
+    description: "No new entry signal or order may fire below 60% 5-factor conviction (50% MTF base + >=10% extra confirmation)."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M02"
+    rule_id: "R2_HIGH_CONFIDENCE_PROTECTION"
+    legacy_code: "R2"
+    category: "Base Bible"
+    title: "80%+ High-Confidence Exit Exemption"
+    description: "Positions >= 80% skip PROFIT_LOCK, EARLY_TREND_EXIT, and +1R partial booking."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M03"
+    rule_id: "R3_PRICE_BOUNDS"
+    legacy_code: "R3"
+    category: "Base Bible"
+    title: "Stock Price Bounds (₹750–₹1,00,000)"
+    description: "Active universe and entries stay cleanly inside configured min/max stock LTP bounds."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M04"
+    rule_id: "R4_DAILY_TRADE_CAPACITY"
+    legacy_code: "R4"
+    category: "Base Bible"
+    title: "Daily Trade & Slot Capacity"
+    description: "Daily trade cap >= 15 (or 0 unlimited) and max open slots >= 5."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M05"
+    rule_id: "R5_RUNTIME_TOGGLES"
+    legacy_code: "R5"
+    category: "Base Bible"
+    title: "Independent Strategy & Booster Toggles"
+    description: "All 5 strategies & 5 safety boosters remain live-toggleable via runtime_rules.json."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M06"
+    rule_id: "M06_NO_LOSING_SL_TIGHTEN"
+    legacy_code: null
+    category: "SL & Profit Protection"
+    title: "No SL Tightening on Losing Trades"
+    description: "Losing or flat positions (unrealized_pnl <= 0) must never have their active SL tightened."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M07"
+    rule_id: "M07_NO_PREMATURE_PROFIT_LOCK"
+    legacy_code: null
+    category: "SL & Profit Protection"
+    title: "No Profit-Lock Below +1.0R Net"
+    description: "Individual PROFIT_LOCK exits cannot fire below +1.0R net or at a net loss after MIS charges."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M08"
+    rule_id: "M08_POST_TAX_BREAKEVEN_1R"
+    legacy_code: null
+    category: "SL & Profit Protection"
+    title: "+1R Cost-Cleared Partial & Breakeven"
+    description: "Standard (<80%) trades book 50% at +1R net and move remaining SL to entry +/- charges/share."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M09"
+    rule_id: "M09_MAX_ONE_PER_SECTOR"
+    legacy_code: null
+    category: "Sector & Risk Guard"
+    title: "Max 1 Open Position Per Sector"
+    description: "Atomic sector lock allows at most 1 open or pending position per NSE sector index simultaneously."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M10"
+    rule_id: "M10_PREMARKET_SENTINEL"
+    legacy_code: null
+    category: "Sentinel & Filters"
+    title: "Pre-Market Sentinel Before 09:15 IST"
+    description: "Sentinel news triage runs pre-market (< 09:15 IST) or uses cached tags with valid Gemini 2.5 Flash."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M11"
+    rule_id: "M11_POSITIVE_EXPECTANCY_RR"
+    legacy_code: null
+    category: "Sector & Risk Guard"
+    title: "Positive RR (>= 1.75x) & 4x Charge Gate"
+    description: "Every entry satisfies TP >= 1.75x SL and gross TP >= 4.0x Zerodha MIS charges."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M12"
+    rule_id: "M12_MIN_DAILY_ADR"
+    legacy_code: null
+    category: "Sentinel & Filters"
+    title: "Minimum ₹10 Daily ADR Breathing Space"
+    description: "Only stocks with 14-day ADR >= ₹10.00 are eligible for trading."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M13"
+    rule_id: "M13_SWING_EXHAUSTION_GUARD"
+    legacy_code: null
+    category: "Sentinel & Filters"
+    title: "70% Daily Swing Exhaustion Guard"
+    description: "Skip new entries once intraday range reaches >= 70% of 14-day ADR."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M14"
+    rule_id: "M14_SEBI_ORDER_RATE_LIMIT"
+    legacy_code: null
+    category: "Execution & Discipline"
+    title: "SEBI Rate Limit & Marketable Limits"
+    description: "Order submission respects <= 10 orders/sec and disallows pure MARKET orders."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M15"
+    rule_id: "M15_PRICE_SANITY_GUARD"
+    legacy_code: null
+    category: "Execution & Discipline"
+    title: "5% LTP Price Sanity Guard"
+    description: "Rejects orders or fills deviating > 5% from live symbol LTP."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M16"
+    rule_id: "M16_OCO_BRACKET_INTEGRITY"
+    legacy_code: null
+    category: "Execution & Discipline"
+    title: "Strict OCO Bracket Synchronization"
+    description: "Paired SL and Target legs stay synced to live position qty and auto-cancel opposite leg."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M17"
+    rule_id: "M17_COOLDOWN_NO_FLIPFLOP"
+    legacy_code: null
+    category: "Execution & Discipline"
+    title: "30-Min Cooldown & Flip-Flop Ban"
+    description: "Enforces 30m post-trade cooldown and bans opposite-direction flip-flops same session."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M18"
+    rule_id: "M18_ONE_POSITION_PER_SYMBOL"
+    legacy_code: null
+    category: "Sector & Risk Guard"
+    title: "Single Position Per Symbol Lock"
+    description: "Prevents duplicate simultaneous open positions on the same trading symbol."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M19"
+    rule_id: "M19_DAILY_MTM_KILL_SWITCH"
+    legacy_code: null
+    category: "Sector & Risk Guard"
+    title: "-1.5% Daily Drawdown Kill-Switch"
+    description: "Liquidates and locks session immediately if daily MTM breaches -1.5% drawdown."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M20"
+    rule_id: "M20_PROFIT_LOCK_LADDER"
+    legacy_code: null
+    category: "SL & Profit Protection"
+    title: "+₹5,000 Profit-Lock & Bonus Ladder"
+    description: "Portfolio profit floor arms at +₹5,000 (+1.0%) with +₹4,500/+₹5,000 guaranteed trailing lock."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M21"
+    rule_id: "M21_EOD_MANDATORY_SQUAREOFF"
+    legacy_code: null
+    category: "Execution & Discipline"
+    title: "Mandatory 15:10–15:15 IST Square-Off"
+    description: "All intraday MIS positions flatten cleanly ahead of Zerodha auto-square-off cutoff."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M22"
+    rule_id: "M22_ZERODHA_SOLE_FEEDER"
+    legacy_code: null
+    category: "Sentinel & Filters"
+    title: "Zerodha Kite Connect Sole Feeder"
+    description: "Live ticks and historical warmup use Zerodha Kite Connect with resilient disk cache."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M23"
+    rule_id: "M23_CONFIDENCE_METADATA"
+    legacy_code: null
+    category: "Conviction & Sizing"
+    title: "Immutable Entry + Live Confidence Score"
+    description: "Every Order, Position, and ClosedTrade preserves entry_confidence while updating live 1m confidence."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M24"
+    rule_id: "M24_LUNCH_VOLUME_FILTER"
+    legacy_code: null
+    category: "Sentinel & Filters"
+    title: "Choppy Lunch RVOL >= 2.0 Filter"
+    description: "Blocks weak entries between 11:45–13:15 IST unless relative volume >= 2.0."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M25"
+    rule_id: "M25_OPENING_BELL_GATE"
+    legacy_code: null
+    category: "Sentinel & Filters"
+    title: "Opening Bell Start Window Gate"
+    description: "Respects 09:18 IST Scalp and 09:25/09:30 IST Main entry start times."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M26"
+    rule_id: "M26_IMMUTABLE_AUDIT_LEDGER"
+    legacy_code: null
+    category: "Execution & Discipline"
+    title: "Immutable Closed Trades & XLSX Audit"
+    description: "Captures entry, active SL, target, side, fees, and exit reason in real-time ledger."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M27"
+    rule_id: "M27_CONFIDENCE_STOP_BELOW_40"
+    legacy_code: null
+    category: "Conviction & Sizing"
+    title: "Immediate Exit < 40% Live Confidence"
+    description: "Triggers immediate CONFIDENCE_STOP exit and cancels OCO legs if live confidence drops below 40%."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M28"
+    rule_id: "M28_DYNAMIC_80_RIDE_TO_TARGET"
+    legacy_code: null
+    category: "Conviction & Sizing"
+    title: "Dynamic 80%+ Live Ride-to-Target"
+    description: "Any open position reaching >= 80% live confidence skips +1R partial booking and early exits."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M29"
+    rule_id: "M29_HIGH_CONFIDENCE_1_5X_SIZING"
+    legacy_code: null
+    category: "Conviction & Sizing"
+    title: "1.5x Sizing & Cap on 80%+ Entries"
+    description: "Entries >= 80% conviction scale risk shares and single-position notional cap by 1.5x (₹2,25,000)."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
+
+  - code: "M30"
+    rule_id: "M30_HIGH_ADR_20PT_TARGET_CAP"
+    legacy_code: null
+    category: "Sector & Risk Guard"
+    title: "20-Point Target Cap on > ₹50 ADR Movers"
+    description: "Caps profit target distance at ₹20.00 max on stocks with 14-day ADR > ₹50.00 while keeping 1.8x RR."
+    enabled: true
+    version: "2.0"
+    updated_at: "2026-12-15"
