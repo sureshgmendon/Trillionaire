@@ -57,6 +57,7 @@ def load_master_rules(rules_path: Optional[Path] = None) -> List[Dict[str, Any]]
         if not isinstance(raw_rules, list):
             return []
         deduped: Dict[str, Dict[str, Any]] = {}
+        seen_rule_ids: set[str] = set()
         for item in raw_rules:
             if not isinstance(item, dict):
                 continue
@@ -65,10 +66,14 @@ def load_master_rules(rules_path: Optional[Path] = None) -> List[Dict[str, Any]]
             code = str(item.get("code") or "").strip().upper()
             if not code:
                 continue
+            rid = str(item.get("rule_id") or code).strip()
+            if rid in seen_rule_ids:
+                continue
+            seen_rule_ids.add(rid)
             legacy = str(item.get("legacy_code") or "").strip().upper()
             display_code = f"{code} / {legacy}" if legacy else code
             deduped[code] = {
-                "rule_id": str(item.get("rule_id") or code).strip(),
+                "rule_id": rid,
                 "code": code,
                 "legacy_code": legacy or None,
                 "display_code": display_code,
@@ -395,8 +400,12 @@ class BibleWatchdog:
 
         rules = load_master_rules(self.rules_path)
         checklist: List[Dict[str, Any]] = []
+        seen_rule_ids: set[str] = set()
         for rule in rules:
-            rid = rule["rule_id"]
+            rid = str(rule.get("rule_id") or rule.get("code") or "").strip()
+            if not rid or rid in seen_rule_ids:
+                continue
+            seen_rule_ids.add(rid)
             code = rule["code"]
             vlist = by_rule.get(rid) or by_rule.get(code) or []
             latest = vlist[-1] if vlist else None

@@ -395,10 +395,10 @@ export const WatchlistAndSentinelMatrix: React.FC<WatchlistAndSentinelMatrixProp
           </div>
 
           {/* Two-Column Split Body */}
-          <div className="flex-1 min-h-0 flex flex-col md:flex-row gap-4">
+          <div className="flex-1 min-h-0 flex flex-row overflow-hidden gap-4">
             {/* Left Vertical Panel: Searchable 100-stock list */}
-            <div className="w-full md:w-80 shrink-0 flex flex-col bg-slate-900/70 border border-slate-800 rounded-xl overflow-hidden">
-              <div className="p-2.5 border-b border-slate-800">
+            <div className="w-72 sm:w-80 h-full min-h-0 overflow-y-auto shrink-0 flex flex-col bg-slate-900/70 border border-slate-800 rounded-xl">
+              <div className="sticky top-0 z-10 bg-slate-900/95 backdrop-blur p-2.5 border-b border-slate-800 shrink-0">
                 <div className="relative">
                   <Search className="h-3.5 w-3.5 absolute left-2.5 top-2.5 text-slate-400" />
                   <input
@@ -410,7 +410,7 @@ export const WatchlistAndSentinelMatrix: React.FC<WatchlistAndSentinelMatrixProp
                   />
                 </div>
               </div>
-              <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-800/70">
+              <div className="divide-y divide-slate-800/70">
                 {filteredProfiles.map((p) => {
                   const isSelected = p.tradingsymbol === selectedSymbol;
                   const tk = ticks[p.tradingsymbol];
@@ -458,7 +458,7 @@ export const WatchlistAndSentinelMatrix: React.FC<WatchlistAndSentinelMatrixProp
             </div>
 
             {/* Right Vertical Panel: Selected Stock Complete Profile + Stock News */}
-            <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+            <div className="flex-1 h-full min-h-0 overflow-y-auto space-y-4 pr-1">
               {/* Top Stock Banner */}
               <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
                 <div>

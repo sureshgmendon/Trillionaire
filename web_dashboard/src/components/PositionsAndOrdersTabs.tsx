@@ -441,10 +441,24 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
       const res = await fetch(`${getApiBaseUrl()}/api/v1/watchdog/violations?limit=150`);
       if (res.ok) {
         const data = await res.json();
+        const rawRules = Array.isArray(data.rules) ? data.rules : [];
+        const uniqueRulesMap = new Map<string, (typeof rawRules)[number]>();
+        for (const r of rawRules) {
+          const rid = String(r?.rule_id || r?.code || "").trim();
+          if (rid && !uniqueRulesMap.has(rid)) {
+            uniqueRulesMap.set(rid, r);
+          }
+        }
+        const uniqueRules = Array.from(uniqueRulesMap.values());
         setRuleAuditData({
-          summary: data.summary || { total_rules: 30, passing_rules: 30, passed: 30, failed: 0 },
-          rules: data.rules || [],
-          violations: data.violations || [],
+          summary: data.summary || {
+            total_rules: uniqueRules.length,
+            passing_rules: uniqueRules.length,
+            passed: uniqueRules.length,
+            failed: 0,
+          },
+          rules: uniqueRules,
+          violations: Array.isArray(data.violations) ? data.violations : [],
         });
       }
     } catch {
@@ -755,14 +769,14 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
 
   const dedupedAuditRules = useMemo(() => {
     const raw = ruleAuditData?.rules ?? [];
-    const byCode = new Map<string, (typeof raw)[number]>();
+    const byRuleId = new Map<string, (typeof raw)[number]>();
     for (const r of raw) {
-      const normCode = String(r.code || r.rule_id || "").trim().toUpperCase();
-      if (normCode) {
-        byCode.set(normCode, r);
+      const ruleId = String(r.rule_id || r.code || "").trim();
+      if (ruleId && !byRuleId.has(ruleId)) {
+        byRuleId.set(ruleId, r);
       }
     }
-    return Array.from(byCode.values());
+    return Array.from(byRuleId.values());
   }, [ruleAuditData]);
 
   const groupedAuditCategories = useMemo(() => {
@@ -1788,7 +1802,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                       </td>
                     </tr>
                     {grp.items.map((r) => (
-                      <tr key={r.code || r.rule_id} className="hover:bg-cockpit-surface/50">
+                      <tr key={r.rule_id || r.code} className="hover:bg-cockpit-surface/50">
                         <td className="py-1.5 px-2 font-bold text-cyan-300 whitespace-nowrap">
                           {r.display_code || r.code}
                         </td>

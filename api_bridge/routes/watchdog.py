@@ -69,7 +69,13 @@ async def get_watchdog_violations(
 
         wd = BibleWatchdog()
     violations = wd.list_violations(limit=limit)
-    rules = wd.get_rule_checklist()
+    raw_rules = wd.get_rule_checklist()
+    deduped_by_id: Dict[str, Dict[str, Any]] = {}
+    for rule in raw_rules:
+        rid = str(rule.get("rule_id") or rule.get("code") or "").strip()
+        if rid and rid not in deduped_by_id:
+            deduped_by_id[rid] = rule
+    rules = list(deduped_by_id.values())
     failed_count = sum(1 for r in rules if r["status"] == "FAIL")
     passing_count = len(rules) - failed_count
     return {
