@@ -83,7 +83,7 @@ export default function CockpitPage() {
   }, [riskAlerts, sentinelSummary?.headlines]);
 
   return (
-    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-cockpit-bg text-cockpit-text font-mono">
+    <div className="h-screen max-h-screen overflow-hidden flex flex-col bg-cockpit-bg text-cockpit-text font-mono">
       {/* 1. Pinned Top Header Telemetry Bar */}
       <TopTelemetryBar
         connectionStatus={connectionStatus}

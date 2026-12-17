@@ -72,7 +72,7 @@ async def get_watchdog_violations(
     raw_rules = wd.get_rule_checklist()
     deduped_by_id: Dict[str, Dict[str, Any]] = {}
     for rule in raw_rules:
-        rid = str(rule.get("rule_id") or rule.get("code") or "").strip()
+        rid = str(rule.get("rule_id") or rule.get("code") or rule.get("name") or "").strip()
         if rid and rid not in deduped_by_id:
             deduped_by_id[rid] = rule
     rules = list(deduped_by_id.values())

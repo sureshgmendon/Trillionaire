@@ -398,6 +398,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
     rules: Array<{
       rule_id: string;
       code: string;
+      name?: string;
       display_code?: string;
       legacy_code?: string | null;
       category: string;
@@ -444,7 +445,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
         const rawRules = Array.isArray(data.rules) ? data.rules : [];
         const uniqueRulesMap = new Map<string, (typeof rawRules)[number]>();
         for (const r of rawRules) {
-          const rid = String(r?.rule_id || r?.code || "").trim();
+          const rid = String(r?.rule_id || r?.code || r?.name || "").trim();
           if (rid && !uniqueRulesMap.has(rid)) {
             uniqueRulesMap.set(rid, r);
           }
@@ -771,7 +772,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
     const raw = ruleAuditData?.rules ?? [];
     const byRuleId = new Map<string, (typeof raw)[number]>();
     for (const r of raw) {
-      const ruleId = String(r.rule_id || r.code || "").trim();
+      const ruleId = String(r.rule_id || r.code || r.name || "").trim();
       if (ruleId && !byRuleId.has(ruleId)) {
         byRuleId.set(ruleId, r);
       }
@@ -788,21 +789,33 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
       "Sentinel & Filters",
       "Execution & Discipline",
     ];
-    const buckets = new Map<string, typeof dedupedAuditRules>();
+    const buckets = new Map<string, { label: string; items: typeof dedupedAuditRules }>();
     for (const cat of preferredOrder) {
-      buckets.set(cat, []);
+      buckets.set(cat.toUpperCase(), { label: cat, items: [] });
     }
     for (const rule of dedupedAuditRules) {
-      const cat = (rule.category || "General").trim();
-      if (!buckets.has(cat)) buckets.set(cat, []);
-      buckets.get(cat)!.push(rule);
+      const rawLabel = (rule.category || "General").trim() || "General";
+      const catKey = rawLabel.toUpperCase();
+      if (!buckets.has(catKey)) {
+        buckets.set(catKey, { label: rawLabel, items: [] });
+      }
+      buckets.get(catKey)!.items.push(rule);
     }
-    return Array.from(buckets.entries())
-      .filter(([, items]) => items.length > 0)
-      .map(([category, items]) => {
-        const passing = items.filter((r) => r.status === "PASS").length;
-        return { category, items, passing, total: items.length };
+    const dedupedCategories = new Map<
+      string,
+      { category: string; items: typeof dedupedAuditRules; passing: number; total: number }
+    >();
+    for (const [catKey, { label, items }] of Array.from(buckets.entries())) {
+      if (items.length === 0 || dedupedCategories.has(catKey)) continue;
+      const passing = items.filter((r) => r.status === "PASS").length;
+      dedupedCategories.set(catKey, {
+        category: label,
+        items,
+        passing,
+        total: items.length,
       });
+    }
+    return Array.from(dedupedCategories.values());
   }, [dedupedAuditRules]);
 
   const auditTotalCount =
@@ -831,7 +844,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
     <div
       className={
         isExpanded
-          ? "fixed inset-x-0 bottom-0 top-[var(--top-bar-height,62px)] z-50 flex flex-col overflow-hidden bg-slate-950 p-4 select-none"
+          ? "fixed inset-x-0 bottom-0 top-[62px] h-[calc(100vh-62px)] max-h-[calc(100vh-62px)] z-50 flex flex-col overflow-hidden bg-slate-950 p-4 select-none"
           : "h-full flex flex-col bg-cockpit-card rounded-xl border border-cockpit-border overflow-hidden select-none"
       }
     >
@@ -1770,7 +1783,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
             </button>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-4">
+          <div className="flex-1 min-h-0 h-full overflow-y-auto p-2 space-y-4">
             <table className="w-full text-left text-xs font-mono">
               <thead className="sticky top-0 z-10 bg-slate-950/95 backdrop-blur border-b border-cockpit-border text-[10px] text-cockpit-muted uppercase">
                 <tr>

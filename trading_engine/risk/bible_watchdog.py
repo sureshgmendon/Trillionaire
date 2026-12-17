@@ -64,12 +64,12 @@ def load_master_rules(rules_path: Optional[Path] = None) -> List[Dict[str, Any]]
             if item.get("enabled") is False:
                 continue
             code = str(item.get("code") or "").strip().upper()
-            if not code:
-                continue
-            rid = str(item.get("rule_id") or code).strip()
-            if rid in seen_rule_ids:
+            rid = str(item.get("rule_id") or code or item.get("name") or "").strip()
+            if not rid or rid in seen_rule_ids:
                 continue
             seen_rule_ids.add(rid)
+            if not code:
+                code = rid.upper()
             legacy = str(item.get("legacy_code") or "").strip().upper()
             display_code = f"{code} / {legacy}" if legacy else code
             deduped[code] = {
@@ -402,7 +402,7 @@ class BibleWatchdog:
         checklist: List[Dict[str, Any]] = []
         seen_rule_ids: set[str] = set()
         for rule in rules:
-            rid = str(rule.get("rule_id") or rule.get("code") or "").strip()
+            rid = str(rule.get("rule_id") or rule.get("code") or rule.get("name") or "").strip()
             if not rid or rid in seen_rule_ids:
                 continue
             seen_rule_ids.add(rid)

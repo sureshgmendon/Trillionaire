@@ -9,6 +9,13 @@
   --top-bar-height: 62px;
 }
 
+html,
+body {
+  height: 100vh;
+  max-height: 100vh;
+  overflow: hidden;
+}
+
 body {
   background-color: var(--bg-primary);
   color: #E2E8F0;
