@@ -68,12 +68,150 @@ interface ReportRow {
   slPrice?: number;
   targetPrice?: number;
   exitReason?: string;
+  rawExitReason?: string;
+  entryReason?: string | null;
+  adr?: number | null;
+  initialStopLoss?: number | null;
+  entryTimeIso?: string;
+  exitTimeIso?: string;
   confidence?: number | null;
   confidenceBreakdown?: ConfidenceBreakdown | null;
   entryConfidence?: number | null;
   entryConfidenceBreakdown?: ConfidenceBreakdown | null;
   timeIst: string;
   sortTimeMs: number;
+}
+
+function formatStrategyPlainEnglish(strategyName?: string | null): string {
+  const norm = (strategyName || "").trim().toUpperCase();
+  switch (norm) {
+    case "NIFTY50_SCALP":
+    case "QUICK_SCALP":
+      return "Quick Scalp — spotted early momentum alignment";
+    case "TREND_MOMENTUM":
+      return "Trend Momentum — price was trending steadily with its sector";
+    case "MEAN_REVERSION":
+      return "Mean Reversion — price was bouncing back from an extreme move";
+    case "HIGH_RVOL_BREAKOUT":
+      return "RVOL Breakout — sudden heavy volume surge";
+    case "MORNING_GAP_FILL":
+      return "Gap Fill — morning gap was snapping back";
+    case "PAIR_TRADING":
+      return "Pair Trading — twin-leg relative value divergence";
+    case "DEEP_STOCK_FORECAST":
+      return "Deep Stock Forecast — multi-factor AI forecast alignment";
+    default:
+      return norm
+        ? `${norm.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())} — matched entry setup`
+        : "Matched entry setup";
+  }
+}
+
+function buildClosedTradeExplanation(item: ReportRow) {
+  const sideLabel = item.side === "SELL" || item.qty < 0 ? "SELL" : "BUY";
+  const isShort = sideLabel === "SELL";
+  const entryPrice = item.avg;
+  const exitPrice = item.ltp;
+  const targetPrice = item.targetPrice ?? 0;
+  const slPrice = item.initialStopLoss ?? item.slPrice ?? 0;
+
+  // 1. Why entered
+  const strategyText = formatStrategyPlainEnglish(item.strategyName);
+  const rawConf = item.entryConfidence ?? item.confidence;
+  const confPct =
+    rawConf !== null && rawConf !== undefined
+      ? Math.round(rawConf <= 1 ? rawConf * 100 : rawConf)
+      : null;
+  const cleanedEntryReason = item.entryReason
+    ? item.entryReason.replace(/_/g, " ").replace(/\s+/g, " ").trim()
+    : "";
+  const whyEntered = [
+    `Opened ${sideLabel} via ${strategyText}.`,
+    confPct !== null ? `Started at ${confPct}% confidence.` : "",
+    cleanedEntryReason ? `Signal note: ${cleanedEntryReason}.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  // 2. Why target planned
+  let whyTarget = "No fixed profit target recorded for this trade.";
+  if (targetPrice > 0 && entryPrice > 0) {
+    const targetDist = Math.abs(targetPrice - entryPrice);
+    const targetPct = (targetDist / entryPrice) * 100;
+    const isTwentyPtCap =
+      Math.abs(targetDist - 20) <= 0.5 || (item.adr !== undefined && item.adr !== null && item.adr > 50 && targetDist <= 20.5);
+    whyTarget = `₹${targetDist.toFixed(2)} away (${targetPct.toFixed(2)}%) — scaled to the stock's normal daily swing/breathing room so the goal stays realistic inside the day and worthwhile after charges.${
+      isTwentyPtCap ? " Capped at 20 pts for big movers." : ""
+    }`;
+  }
+
+  // 3. Why SL planned & actual exit
+  const slDist = slPrice > 0 && entryPrice > 0 ? Math.abs(entryPrice - slPrice) : 0;
+  const plannedSlText =
+    slPrice > 0 && entryPrice > 0
+      ? `₹${slDist.toFixed(2)} room — safety stop placed to give normal breathing room while limiting loss on a single trade.`
+      : "Safety stop was managed dynamically.";
+
+  const rawCode = (item.rawExitReason || item.exitReason || "").trim().toUpperCase();
+  const exitedInPriceProfit = isShort ? exitPrice < entryPrice : exitPrice > entryPrice;
+  const adverseMove = isShort ? exitPrice - entryPrice : entryPrice - exitPrice;
+
+  let actualExitText = `Closed at ₹${exitPrice.toFixed(2)}.`;
+  if (rawCode.includes("TARGET_HIT")) {
+    actualExitText = "Price reached the planned profit goal.";
+  } else if (rawCode.includes("PROFIT_LOCK")) {
+    actualExitText = "Locked in a small profit early before price could reverse.";
+  } else if (rawCode.includes("EARLY_TREND_EXIT")) {
+    actualExitText = "Exited early because the trend weakened before reaching the safety stop.";
+  } else if (rawCode.includes("CONFIDENCE_STOP")) {
+    actualExitText = "Exited early because live confidence dropped below the safety level.";
+  } else if (rawCode.includes("PARTIAL_BOOK")) {
+    actualExitText = "Booked partial profit at the first milestone.";
+  } else if (
+    rawCode.includes("EOD") ||
+    rawCode.includes("FLATTEN_ALL") ||
+    rawCode.includes("SQUARE_OFF")
+  ) {
+    actualExitText = "Automatically closed at the end-of-day cutoff.";
+  } else if (rawCode.includes("MANUAL")) {
+    actualExitText = "Manually closed by the operator.";
+  } else if (
+    rawCode.includes("SL_HIT") ||
+    rawCode.includes("STOP_LOSS") ||
+    rawCode.includes("BREAKEVEN") ||
+    rawCode === "SL" ||
+    rawCode.startsWith("SL_") ||
+    rawCode.startsWith("SL-")
+  ) {
+    if (exitedInPriceProfit) {
+      actualExitText =
+        "Safety stop moved up to protect the trade, though small fees affected final net result.";
+    } else if (slDist > 0 && adverseMove >= 0 && adverseMove < slDist * 0.7) {
+      actualExitText =
+        "Momentum slowed and the trade manager tightened the safety stop early.";
+    } else {
+      actualExitText =
+        "Price dropped to the safety stop, closing the trade to cap the loss.";
+    }
+  }
+
+  // Timing & duration
+  const entryMs = item.entryTimeIso ? new Date(item.entryTimeIso).getTime() : NaN;
+  const exitMs = item.exitTimeIso ? new Date(item.exitTimeIso).getTime() : NaN;
+  const durationMin =
+    Number.isFinite(entryMs) && Number.isFinite(exitMs) && exitMs >= entryMs
+      ? Math.max(1, Math.round((exitMs - entryMs) / 60000))
+      : null;
+
+  return {
+    whyEntered,
+    whyTarget,
+    plannedSlText,
+    actualExitText,
+    durationMin,
+    entryTimeStr: item.entryTimeIso ? formatIstTime(item.entryTimeIso) : item.timeIst,
+    exitTimeStr: item.exitTimeIso ? formatIstTime(item.exitTimeIso) : null,
+  };
 }
 
 function getStrategyBadge(strategyName?: string | null): { label: string; cls: string } | null {
@@ -426,6 +564,7 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
   const [editPriceInput, setEditPriceInput] = useState<string>("");
   const [modifyingOrders, setModifyingOrders] = useState<Record<string, boolean>>({});
   const [openConfPopoverId, setOpenConfPopoverId] = useState<string | null>(null);
+  const [expandedClosedTradeId, setExpandedClosedTradeId] = useState<string | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
   const [istCutoffActive, setIstCutoffActive] = useState(false);
 
@@ -693,6 +832,12 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
         slPrice: ct.sl_price,
         targetPrice: ct.target_price,
         exitReason: displayReason,
+        rawExitReason: ct.exit_reason,
+        entryReason: (ct as any).entry_reason ?? (matchedEntry as any)?.entry_reason ?? null,
+        adr: (ct as any).adr ?? null,
+        initialStopLoss: (ct as any).initial_stop_loss ?? ct.sl_price,
+        entryTimeIso: ct.entry_time || matchedEntry?.created_at_ist,
+        exitTimeIso: ct.exit_time,
         confidence: ct.confidence ?? matchedEntry?.confidence ?? null,
         confidenceBreakdown: ct.confidence_breakdown ?? matchedEntry?.confidence_breakdown ?? null,
         entryConfidence: ct.entry_confidence ?? matchedEntry?.entry_confidence ?? matchedEntry?.confidence ?? ct.confidence ?? null,
@@ -1482,25 +1627,47 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                         }
                       }
                       const isSelected = selectedSymbol === item.instrument;
+                      const isRowExpanded = !item.isOpen && expandedClosedTradeId === item.key;
+                      const explanation = isRowExpanded ? buildClosedTradeExplanation(item) : null;
 
                       return (
-                        <tr
-                          key={item.key}
-                          onClick={() => onSelectSymbol?.(item.instrument)}
-                          className={`cursor-pointer transition ${
-                            isSelected
-                              ? "bg-cockpit-blue/15 border-l-2 border-cockpit-blue"
-                              : "hover:bg-cockpit-surface/60"
-                          }`}
-                        >
-                          <td className="py-1.5 px-2">
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-500/20 text-purple-300 border border-purple-500/40">
-                              {item.product}
-                            </span>
-                          </td>
-                          <td className="py-1.5 px-2 whitespace-nowrap">
-                            <div className="flex items-center space-x-1.5">
-                              <span className="font-bold text-white">{item.instrument}</span>
+                        <React.Fragment key={item.key}>
+                          <tr
+                            onClick={() => {
+                              onSelectSymbol?.(item.instrument);
+                              if (!item.isOpen) {
+                                setExpandedClosedTradeId((prev) =>
+                                  prev === item.key ? null : item.key
+                                );
+                              }
+                            }}
+                            title={
+                              !item.isOpen
+                                ? "Click to show plain-English entry, target & stop-loss explanation"
+                                : undefined
+                            }
+                            className={`cursor-pointer transition ${
+                              isSelected
+                                ? "bg-cockpit-blue/15 border-l-2 border-cockpit-blue"
+                                : "hover:bg-cockpit-surface/60"
+                            }`}
+                          >
+                            <td className="py-1.5 px-2">
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-500/20 text-purple-300 border border-purple-500/40">
+                                {item.product}
+                              </span>
+                            </td>
+                            <td className="py-1.5 px-2 whitespace-nowrap">
+                              <div className="flex items-center space-x-1.5">
+                                {!item.isOpen && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="text-slate-400 text-[10px] w-3 inline-block shrink-0"
+                                  >
+                                    {isRowExpanded ? "▾" : "▸"}
+                                  </span>
+                                )}
+                                <span className="font-bold text-white">{item.instrument}</span>
                               {(() => {
                                 const badge = getStrategyBadge(item.strategyName);
                                 if (!badge) return null;
@@ -1660,9 +1827,66 @@ export const PositionsAndOrdersTabs: React.FC<PositionsAndOrdersTabsProps> = ({
                                   {isExiting ? "..." : "Exit"}
                                 </button>
                               )}
-                            </div>
-                          </td>
-                        </tr>
+                              </div>
+                            </td>
+                          </tr>
+                          {isRowExpanded && explanation && (
+                            <tr className="bg-slate-900/75 border-b border-slate-800">
+                              <td colSpan={14} className="px-4 py-3 font-sans text-xs text-slate-200">
+                                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-800/80 text-[11px] text-slate-400">
+                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                    <span className="font-semibold text-white">
+                                      {item.instrument} Trade Story
+                                    </span>
+                                    <span>
+                                      {explanation.entryTimeStr}
+                                      {explanation.exitTimeStr ? ` → ${explanation.exitTimeStr}` : ""}
+                                    </span>
+                                    {explanation.durationMin !== null && (
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">
+                                        {explanation.durationMin} min
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="font-mono font-bold">
+                                    Net P&L after charges:{" "}
+                                    <span className={isProfit ? "text-emerald-400" : "text-rose-400"}>
+                                      {isProfit ? "+" : "-"}₹{Math.abs(item.pnl).toFixed(2)}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="space-y-1.5 leading-relaxed">
+                                  <div>
+                                    <span className="font-semibold text-sky-300">Why entered: </span>
+                                    <span>{explanation.whyEntered}</span>
+                                  </div>
+                                  <div>
+                                    <span className="font-semibold text-cyan-300">
+                                      Why target planned at{" "}
+                                      {item.targetPrice && item.targetPrice > 0
+                                        ? `₹${item.targetPrice.toFixed(2)}`
+                                        : "—"}
+                                      :{" "}
+                                    </span>
+                                    <span>{explanation.whyTarget}</span>
+                                  </div>
+                                  <div>
+                                    <span className="font-semibold text-rose-300">
+                                      Why SL planned at{" "}
+                                      {item.slPrice && item.slPrice > 0
+                                        ? `₹${item.slPrice.toFixed(2)}`
+                                        : "—"}
+                                      {" & "}actual exit at ₹{item.ltp.toFixed(2)}:{" "}
+                                    </span>
+                                    <span>
+                                      {explanation.plannedSlText} {explanation.actualExitText}
+                                    </span>
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
                       );
                     };
 
